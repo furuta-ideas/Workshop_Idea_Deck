@@ -1,4 +1,4 @@
-import { id, newWorkshop, newTeam, normalizeEmail, passwordHash } from './store.js';
+import { id, hash, newWorkshop, newTeam, normalizeEmail, passwordHash } from './store.js';
 import { parseOutline } from './outline.js';
 import { mapActions, captureMap, recordMapUndo, removeCards, undoMap } from './map-history.js';
 import {saveIdea,clearIdea,restoreIdea,markIdeaDraft,ideaById,patchDiscussion} from './ideas.js';
@@ -86,6 +86,20 @@ export const textScales = [100, 115, 130, 150];
 export function view(ws, user) {
   const result = structuredClone(ws);
   delete result.members;
+  // Keep the answer small: pictures go by address (/team-image), and the voice log is not
+  // repeated in every saved deck or past recording round.
+  for (const team of Object.values(result.teams || {})) {
+    if (team.image?.base64) {
+      const { base64, ...rest } = team.image;
+      team.image = { ...rest, key: hash(base64).slice(0, 16) };
+    }
+    if (team.discussion) delete team.discussion.rounds;
+    for (const idea of team.ideas || [])
+      if (idea.discussion) {
+        delete idea.discussion.transcript;
+        delete idea.discussion.rounds;
+      }
+  }
   result.votes = Object.fromEntries(
     ['cards', 'ideas'].map((p) => [
       p,
@@ -130,7 +144,11 @@ export function mutate(store, user, wsId, body) {
       '操作IDが必要です',
     );
     if (store.get('requests', requestKey)) return ws;
-    if (body.action !== 'vote')
+    // Edits of a team's board are operations on named topics, checked one by one below, and
+    // made once per request id. They no longer need the whole workshop to be unchanged: every
+    // voice-log save (every few seconds while recording) and every other team's edit used to
+    // refuse them with 409. Only the workshop-wide settings keep the check.
+    if (['settings', 'addTeam'].includes(body.action))
       requireThat(
         body.revision === ws.revision,
         '別の参加者が更新しました。最新の内容を読み直してください。入力は保存されていません',

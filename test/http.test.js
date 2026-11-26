@@ -1212,3 +1212,48 @@ test('HTTP: Notionへはエクスポートを押したときだけ書き出し�
     ['save', 'settings'],
   );
 });
+
+test('HTTP: 録音中（音声ログが数秒ごとに保存される間）もマップ編集は拒否されず、応答には画像本体と音声ログの複製を含めない', async (t) => {
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  let ws = (await f.req('/api/workshops', { name: '録音中の編集' }, admin)).body;
+  const teamId = Object.keys(ws.teams)[0];
+  const seen = ws.revision;
+  // The voice log is saved twice: the workshop moves on.
+  for (const words of ['一つ目。', '二つ目。'])
+    assert.equal((await f.req(`/api/workshops/${ws.id}/transcript`, { teamId, text: words }, admin)).status, 200);
+  // A topic made from the board as it was before those saves: accepted.
+  const made = await f.req(
+    `/api/workshops/${ws.id}/action`,
+    { action: 'createTopic', payload: { teamId, anchorId: 'theme', placement: 'child', text: '録音中に追加' }, revision: seen, requestId: id() },
+    admin,
+  );
+  assert.equal(made.status, 200);
+  assert.ok(made.body.teams[teamId].nodes.some((n) => n.text === '録音中に追加'));
+  // A team picture and saved decks: the answer carries the picture's key, not the picture,
+  // and no copy of the voice log per deck.
+  const w = f.app.store.get('workshops', ws.id);
+  const team = w.teams[teamId];
+  team.image = { base64: testPNG(), width: 16, height: 9 };
+  team.ideas = [{ id: 'idea-1', discussion: { headline: '案', transcript: '長い音声ログ' }, image: null }];
+  team.discussion.rounds = [{ transcript: '長い音声ログ' }];
+  f.app.store.put('workshops', ws.id, w);
+  const full = await f.req(`/api/workshops/${ws.id}`, undefined, admin);
+  const shown = full.body.teams[teamId];
+  assert.equal(shown.image.base64, undefined);
+  assert.equal(shown.image.key.length, 16);
+  assert.equal(shown.ideas[0].discussion.transcript, undefined);
+  assert.equal(shown.ideas[0].discussion.headline, '案');
+  assert.equal(shown.discussion.rounds, undefined);
+  assert.match(shown.discussion.transcript, /一つ目。\n二つ目。/);
+  const picture = await f.req(`/api/workshops/${ws.id}/team-image?team=${teamId}`, undefined, admin);
+  assert.equal(picture.status, 200);
+  assert.equal(picture.headers.get('content-type'), 'image/png');
+  // The regular refresh: a tiny answer while nothing changed.
+  const same = await f.req(`/api/workshops/${ws.id}?since=${full.body.revision}`, undefined, admin);
+  assert.deepEqual(Object.keys(same.body).sort(), ['documentSync', 'revision', 'unchanged']);
+  assert.equal(same.body.unchanged, true);
+  const moved = await f.req(`/api/workshops/${ws.id}?since=${full.body.revision - 1}`, undefined, admin);
+  assert.equal(moved.body.id, ws.id);
+  assert.equal((await f.req(`/api/workshops/${ws.id}?since=0`)).status, 401);
+});

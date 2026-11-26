@@ -25,7 +25,7 @@ export function saveIdea(store,ws,team,p={}){
   const cards=team.deck.map(cardId=>team.nodes.find(n=>n.id===cardId)||team.restoredCards?.find(n=>n.id===cardId)).filter(Boolean).map(({id,text,group})=>({id,text,group}));
   let image=null;
   if(team.image){const key=hash(team.image.base64);store.put('kv',ideaImageKey(ws.id,key),team.image);image={key,width:team.image.width,height:team.image.height};}
-  Object.assign(idea,{title,updatedAt:now,revision:idea.revision+1,deck:[...team.deck],deckSlots:deckSlots(team),cards,discussion:structuredClone(team.discussion),image});
+  Object.assign(idea,{title,updatedAt:now,revision:idea.revision+1,deck:[...team.deck],deckSlots:deckSlots(team),cards,discussion:(({transcript,rounds,...rest})=>structuredClone(rest))(team.discussion),image});
   team.activeIdeaId=idea.id;team.pendingDiscussion=false;team.publishedDiscussion=structuredClone(team.discussion);team.publishedImageKey=image?.key || null;
   return idea;
 }

@@ -120,6 +120,14 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
         ? [{ id: ws.id, name: ws.name, status: ws.status }, ...(state.others || [])]
         : [];
     else if (path === `/api/workshops/${ws.id}`) data = view(ws, { ...admin, admin: state.admin });
+    // The regular refresh asks first whether anything changed (as the server does).
+    else if (path.startsWith(`/api/workshops/${ws.id}?since=`)) {
+      state.sinceAsked = (state.sinceAsked || 0) + 1;
+      data =
+        path.endsWith(`?since=${ws.revision}`)
+          ? { unchanged: true, revision: ws.revision, documentSync: ws.documentSync || null }
+          : view(ws, { ...admin, admin: state.admin });
+    }
     else if (path.endsWith('/action')) {
       if (state.actionConflict) {
         state.actionConflict = false;
@@ -848,19 +856,17 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
     ],
   );
   assert.equal(f.doc.querySelector('.workspace-tag').textContent, '画面テスト');
-  // ログ保存 sits with the Notion status; ① has no save button of its own.
-  assert.match(f.doc.querySelector('.sidebar-foot #save-log').textContent, /ログ保存/);
-  assert.ok(f.doc.querySelector('#save-log svg'));
+  // No save buttons: ① saves what was typed as soon as the field is left.
+  assert.equal(f.doc.querySelector('#save-log'), null);
   assert.equal(f.doc.querySelector('#talk-form button.primary'), null);
   const box = f.doc.querySelector('#transcript');
   box.value = '手で書いた記録';
   box.dispatchEvent(new f.window.Event('input', { bubbles: true }));
-  click(f, '#save-log');
+  box.dispatchEvent(new f.window.Event('change', { bubbles: true }));
   await settle();
   const logged = f.calls.filter((c) => c.path.endsWith('/action')).at(-1);
   assert.equal(logged.body.payload.transcript, '手で書いた記録');
-  assert.equal(logged.body.payload.snapshot, true);
-  assert.match(f.doc.querySelector('#toast').textContent, /ログを保存しました/);
+  assert.equal(f.team.discussion.transcript, '手で書いた記録');
   // ②: only fold / unfold / zoom show in the bar; voting uses the same bar as ⑤.
   click(f, '[data-tab="1"]');
   assert.deepEqual(
@@ -1293,7 +1299,7 @@ test('DOM: 同期中・同期障害中も編集でき、同期状態だけの更
   assert.ok(f.team.nodes.some((n) => n.text === '同期障害中も書ける'));
 });
 
-test('DOM: Notion競合でも入力を保持し、最新内容を読み込んでから保存し直せる', async (t) => {
+test('DOM: 保存が競合で拒否されても入力を保持し、最新の内容を自動で取り込んで、もう一度確定すれば保存できる', async (t) => {
   const f = await setup(t);
   f.state.actionConflict = true;
   const node = f.doc.querySelector('[data-node]');
@@ -1303,14 +1309,18 @@ test('DOM: Notion競合でも入力を保持し、最新内容を読み込んで
   input.dispatchEvent(new f.window.Event('input'));
   input.dispatchEvent(new f.window.FocusEvent('blur'));
   await settle();
-  assert.ok(f.doc.querySelector('#load-pending'));
-  assert.equal(f.doc.querySelector('#topic-editor').value, '保存したい入力');
-  click(f, '#load-pending');
+  // Refused once: what was typed stays, and the latest board is taken in by itself.
   input = f.doc.querySelector('#topic-editor');
   assert.equal(input.value, '保存したい入力');
+  assert.equal(f.doc.querySelector('#load-pending'), null);
+  const sent = f.calls.filter((c) => String(c.path).endsWith('/action'));
+  // Confirming again saves it, with the latest version of the board.
   input.dispatchEvent(new f.window.FocusEvent('blur'));
   await settle();
   assert.equal(f.team.nodes[0].text, '保存したい入力');
+  const again = f.calls.filter((c) => String(c.path).endsWith('/action')).at(-1);
+  assert.equal(again.body.revision, f.ws.revision - 1);
+  assert.ok(f.calls.filter((c) => String(c.path).endsWith('/action')).length > sent.length);
   assert.deepEqual(
     f.errors.map((e) => e.message),
     [],
@@ -1602,10 +1612,45 @@ test('DOM: Notionへはボタンを押したときだけ書き出し、グラレ
     }
     return fetch(path, options);
   };
+  // Nothing typed: the export is the only request.
+  const actions = () => f.calls.filter((c) => String(c.path).endsWith('/action'));
+  const before = actions().length;
   click(f, '#export-notion');
   await settle();
   assert.equal(f.calls.filter((c) => String(c.path).endsWith('/export')).length, 1);
+  assert.equal(actions().length, before);
   assert.match(f.doc.querySelector('#export-status').textContent, /書き出し中/);
+  // Text typed on ① (not saved) and an outline left as a draft on ④ are saved first, in
+  // one request, and only then exported.
+  click(f, '[data-tab="3"]');
+  const headline = f.doc.querySelector('#headline');
+  headline.value = '書きかけの一言';
+  headline.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  click(f, '[data-tab="0"]');
+  const log = f.doc.querySelector('#transcript');
+  log.value = '手で書き足した記録';
+  log.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  const order = [];
+  const tracked = f.window.fetch;
+  f.window.fetch = (path, options) => {
+    if (/\/(action|export)$/.test(String(path))) order.push(String(path).split('/').pop());
+    return tracked(path, options);
+  };
+  click(f, '#export-notion');
+  await settle();
+  await settle();
+  assert.deepEqual(order, ['action', 'export']);
+  const saved = actions().at(-1).body;
+  assert.equal(saved.action, 'discussion');
+  assert.equal(saved.payload.transcript, '手で書き足した記録');
+  assert.equal(saved.payload.headline, '書きかけの一言');
+  assert.equal(f.team.discussion.transcript, '手で書き足した記録');
+  assert.equal(f.team.discussion.headline, '書きかけの一言');
+  // The drafts are gone: going back to ④ shows what was saved, not an old draft.
+  click(f, '[data-tab="3"]');
+  assert.equal(f.doc.querySelector('#headline').value, '書きかけの一言');
+  click(f, '[data-tab="1"]');
+  f.window.fetch = tracked;
   f.ws.documentSync = { queued: false, pending: false, error: null, at: Date.now() };
   await f.state.poll();
   assert.match(f.doc.querySelector('#export-status').textContent, /に書き出し済み/);
@@ -1626,9 +1671,9 @@ test('DOM: Notionへはボタンを押したときだけ書き出し、グラレ
   const asked = f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1);
   assert.equal(asked.body.task, 'image');
   assert.equal(asked.body.kind, 'graphic');
-  assert.doesNotMatch(f.doc.querySelector('#modal-content').textContent, /投票がリセット/);
-  click(f, '#apply-ai');
-  await settle();
+  // Saved at once: no review dialog to close by mistake.
+  assert.equal(f.doc.querySelector('#apply-ai'), null);
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'graphic-1');
   assert.ok(f.doc.querySelector('#talk-form'));
   const picture = f.doc.querySelector('.graphic-panel img');
   assert.ok(picture.getAttribute('src').includes('/graphic?team='));
@@ -1799,6 +1844,39 @@ test('DOM: マインドマップは、選んだトピックに画像を貼り付
   await settle();
   await settle();
   assert.equal(posts[1].parentId, 'theme');
+  // A mind map app copies its text and a picture of the map together: the text is pasted as
+  // a tree of topics, and no picture is added.
+  const outline = [
+    '真ん中のトピック',
+    '  １段目のトピックです。',
+    '    ２段目のトピックです。',
+    '      ３段目のトピックです。',
+    '        ４段ぺのトピックです。',
+    '  Enterキーで同じ階層のトピックを追加できます。',
+    '  トピックをダブルクリックすると、文字を変更できます。',
+    '  写真もコピペで入れられます。',
+  ].join('\r\n');
+  const both = new f.window.Event('paste', { bubbles: true, cancelable: true });
+  both.clipboardData = {
+    items: [
+      { kind: 'string', type: 'text/plain' },
+      { kind: 'file', type: 'image/png', getAsFile: () => ({ type: 'image/png' }) },
+    ],
+    getData: (type) => (type === 'text/plain' ? outline : ''),
+  };
+  f.doc.dispatchEvent(both);
+  await settle();
+  assert.equal(both.defaultPrevented, true);
+  assert.equal(posts.length, 2);
+  const pasted = f.calls.filter((c) => String(c.path).endsWith('/action')).at(-1);
+  assert.equal(pasted.body.action, 'pasteOutline');
+  assert.equal(pasted.body.payload.text, outline);
+  const tree = f.team.nodes.filter((n) => n.id.startsWith('pasted-'));
+  const byText = (t) => tree.find((n) => n.text === t);
+  assert.equal(tree.length, 8);
+  assert.equal(byText('１段目のトピックです。').parent, byText('真ん中のトピック').id);
+  assert.equal(byText('４段ぺのトピックです。').parent, byText('３段目のトピックです。').id);
+  assert.equal(byText('写真もコピペで入れられます。').parent, byText('真ん中のトピック').id);
 });
 
 test('DOM: ④の「たたき台を生成」と「模擬プレスの作成」は確認ダイアログなしで画面に反映し、③はデッキに置いたカードを下段に出さない', async (t) => {
@@ -1984,4 +2062,48 @@ test('DOM: 参加ページ（/j）は、ログイン済みのブラウザーで�
   });
   assert.equal(guest.doc.querySelector('#login-form'), null);
   assert.equal(guest.doc.querySelectorAll('[data-tab]').length, 5);
+});
+
+test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤に移って画像を表示する（保存に失敗したときだけ手動で保存できる）', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['image'] }],
+    model: '',
+  };
+  const f = await setup(t, '管理者', undefined, { ai });
+  f.state.aiResponse = { result: { pngBase64: 'AAAA' }, proposal: 'proto-1' };
+  f.state.onApply = (team) => (team.image = { base64: 'AAAA', width: 16, height: 9 });
+  click(f, '[data-tab="3"]');
+  click(f, '[data-ai="image"]');
+  await settle();
+  await settle();
+  const applied = f.calls.filter((c) => String(c.path).endsWith('/apply'));
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].body.proposal, 'proto-1');
+  assert.equal(f.doc.querySelector('#apply-ai'), null);
+  // On ⑤, with the new picture shown.
+  assert.ok(f.doc.querySelector('.tab.active[data-tab="4"]'));
+  assert.match(f.doc.querySelector('#modal-content h2').textContent, /ペーパープロトタイプを保存しました/);
+  assert.equal(f.doc.querySelector('#modal-content img').getAttribute('src'), 'data:image/png;base64,AAAA');
+  assert.match(f.doc.querySelector('#toast').textContent, /作成して保存しました/);
+  // If saving fails, the picture is not lost: the dialog to save it by hand appears.
+  f.doc.querySelector('#modal-close').click();
+  const fetch = f.window.fetch;
+  let fail = true;
+  f.window.fetch = (path, options) =>
+    fail && String(path).endsWith('/apply')
+      ? Promise.resolve({ ok: false, status: 503, json: async () => ({ error: '一時的に保存できません' }) })
+      : fetch(path, options);
+  f.state.aiResponse = { result: { pngBase64: 'BBBB' }, proposal: 'proto-2' };
+  click(f, '[data-tab="3"]');
+  click(f, '[data-ai="image"]');
+  await settle();
+  await settle();
+  assert.ok(f.doc.querySelector('#apply-ai'));
+  assert.equal(f.doc.querySelector('#ai-image-preview').getAttribute('src'), 'data:image/png;base64,BBBB');
+  assert.match(f.doc.querySelector('#toast').textContent, /保存し直せます/);
+  fail = false;
+  click(f, '#apply-ai');
+  await settle();
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'proto-2');
 });

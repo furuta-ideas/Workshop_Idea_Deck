@@ -466,7 +466,7 @@ function render() {
           `<button data-team="${esc(t.id)}" title="${esc(t.name)}" class="${t.id === teamId ? 'active' : ''}"><span><i class="team-dot"></i>${esc(t.name)}</span></button>`,
       )
       .join('') || '<p class="muted">チーム設定をお待ちください</p>'
-  }</div></div><div class="sidebar-foot"><button id="save-log" class="save-log" title="入力中の内容を保存し、記録に書き込みます"${disabled(writable() && !!t)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM8 3v6h7V3M8 21v-7h8v7"/></svg><span>ログ保存</span></button>${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>Notionへエクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>チームの設定をお待ちください</strong>管理者設定からグループを作成・割当できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
+  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>Notionへエクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>チームの設定をお待ちください</strong>管理者設定からグループを作成・割当できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
   $('#toggle-sidebar').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
     sidebarCollapsed = !sidebarCollapsed;
@@ -484,22 +484,12 @@ function render() {
   if ($('#export-notion'))
     $('#export-notion').onclick = guarded(async () => {
       if (inlineEdit && !(await commitInline())) return;
+      // What is being typed (here, or left as a draft on ① or ④) goes into Notion too.
+      await saveTypedText();
       ws = await api(`/api/workshops/${ws.id}/export`, {});
       $('#export-status').innerHTML = exportStatus();
       toast('Notionへの書き出しを始めました。終わると左下に時刻が出ます');
     });
-  // ログ保存: what is being typed on this step is saved and written to the record.
-  $('#save-log').onclick = guarded(async () => {
-    if (inlineEdit && !(await commitInline())) return;
-    const typed =
-      tab === 0 && $('#transcript')
-        ? { transcript: $('#transcript').value }
-        : tab === 3 && $('#discussion-form')
-          ? discussionValues()
-          : {};
-    await action('discussion', { teamId, ...typed, snapshot: true });
-    toast('ログを保存しました');
-  });
   $('#to-list').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
     if (talk && !confirm('録音を停止して、ワークショップ一覧に戻りますか？')) return;
@@ -646,6 +636,31 @@ function emptyWorkshopCopy() {
               '表示可能なワークショップがありません',
               '参加登録・ワークショップの状態・期限を管理者に確認してください。',
             ];
+}
+// Save text typed but not saved yet: on the open step, and drafts left on ① (the voice log
+// typed by hand) and ④ (the outline) of this team. Nothing is sent when nothing was typed.
+async function saveTypedText() {
+  if (!ws || !team() || !editableTeam()) return;
+  const draft = (step) => drafts.get(`${ws.id}/${teamId}/${step}`);
+  const payload = {};
+  const outline = tab === 3 && editing && $('#discussion-form') ? null : draft(3);
+  if (tab === 3 && editing && $('#discussion-form')) {
+    const { transcript, ...fields } = discussionValues();
+    Object.assign(payload, fields);
+  } else if (outline) {
+    for (const key of ['headline', 'who', 'what', 'how', 'pressRelease'])
+      if (outline[key] !== undefined) payload[key] = outline[key];
+    if ([0, 1, 2].some((i) => outline['feature-' + i] !== undefined))
+      payload.features = [0, 1, 2].map((i) =>
+        String(outline['feature-' + i] ?? team().discussion.features?.[i] ?? '').replace(/\s*\n\s*/g, ' '),
+      );
+  }
+  if (tab === 0 && editing && $('#transcript')) payload.transcript = $('#transcript').value;
+  else if (draft(0)?.transcript !== undefined) payload.transcript = draft(0).transcript;
+  if (!Object.keys(payload).length) return;
+  await action('discussion', { teamId, ...payload });
+  drafts.delete(`${ws.id}/${teamId}/0`);
+  drafts.delete(`${ws.id}/${teamId}/3`);
 }
 // What the last 「Notionへエクスポート」 did.
 function exportStatus() {
@@ -1568,6 +1583,26 @@ function pressPaper(d) {
 }
 let pressEditOpen = false;
 // ④ saves what was typed as soon as a field is left; there is no save button.
+// ① saves what was typed in the record as soon as the field is left (there is no save button).
+async function saveTranscript() {
+  const input = $('#transcript');
+  if (!editing || tab !== 0 || !input || !editableTeam()) return;
+  const activeWs = ws.id,
+    activeTeam = teamId,
+    key = `${activeWs}/${activeTeam}/0`,
+    text = input.value;
+  const result = await api(`/api/workshops/${ws.id}/action`, {
+    action: 'discussion',
+    payload: { teamId: activeTeam, transcript: text },
+    revision: ws.revision,
+    requestId: crypto.randomUUID(),
+  });
+  if (ws?.id !== activeWs) return;
+  ws = result;
+  pending = null;
+  if (drafts.get(key)?.transcript === text) drafts.delete(key);
+  if (tab === 0 && teamId === activeTeam && $('#transcript')?.value === text) editing = false;
+}
 async function saveOutline() {
   if (!editing || !$('#discussion-form') || !editableTeam()) return;
   const activeWs = ws.id,
@@ -1600,6 +1635,8 @@ function pressView() {
   <div class="row between section-actions"><span class="save-hint">入力した内容は自動で保存します</span><button type="button" data-ai="pressRelease" class="primary generate-button press-button"${disabled(canEdit)}>④ 模擬プレスの作成</button></div></div>
   <section class="panel press-panel" id="press-panel">${pressPaper(d)}<details class="press-edit"${pressEditOpen ? ' open' : ''}><summary>原稿を修正する</summary><textarea id="pressRelease" data-draft="pressRelease" class="press-release" maxlength="3000" placeholder="生成した原稿がここに入ります。確認・修正できます"${disabled(canEdit)}>${esc(d.pressRelease || '')}</textarea><p class="muted">【タイトル】【リード見出し】【リード】【記事】ラベル｜小見出し【ポイント】の行で紙面の場所が決まります。この欄を閉じると、修正が上の紙面に反映されます。</p></details><div class="row between proto-row"><span class="muted">輪郭と模擬プレスの内容を１枚の画像にします（Genspark / ${esc(me.ai?.imageModel || 'gpt-image-2')} · 16:9）。できた画像は⑤に並びます。</span><button type="button" data-ai="image" class="visualize-button generate-button"${disabled(canEdit)}>⑤ ペーパープロトの作成 ↗</button></div></section></form></div>`;
 }
+const teamImageUrl = (t) =>
+  `/api/workshops/${encodeURIComponent(ws.id)}/team-image?team=${encodeURIComponent(t.id)}&v=${encodeURIComponent(t.image?.key || '')}`;
 // ④ shows every deck that has a generated image as its own entry.
 function ideaEntries() {
   const out = [];
@@ -1610,7 +1647,7 @@ function ideaEntries() {
     });
     // Images made before decks were saved belong to the team itself.
     if (t.image && !(t.ideas || []).some((i) => i.id === t.activeIdeaId && i.image))
-      out.push({ team: t, target: t.id, label: '', discussion: t.discussion, src: `data:image/png;base64,${t.image.base64}` });
+      out.push({ team: t, target: t.id, label: '', discussion: t.discussion, src: teamImageUrl(t) });
   }
   return out;
 }
@@ -1726,19 +1763,21 @@ const mapClipboardTarget = (event) =>
   !event.target.closest?.('input,textarea,[contenteditable="true"]');
 document.addEventListener('paste', (event) => {
   if (!mapClipboardTarget(event) || !editableTeam()) return;
-  // A copied picture goes onto the selected topic; copied text becomes topics.
+  // Copied text becomes topics. Mind map apps (MindManager and others) put a picture of the
+  // map on the clipboard together with its text: the text wins. Only a clipboard that holds
+  // a picture and no text (a screenshot, a copied image) pastes a picture topic.
+  const text = event.clipboardData?.getData('text/plain');
+  if (text?.trim()) {
+    event.preventDefault();
+    void guarded(() => pasteMapOutline(text))();
+    return;
+  }
   const picture = [...(event.clipboardData?.items || [])]
     .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
     ?.getAsFile();
-  if (picture) {
-    event.preventDefault();
-    void guarded(() => pasteTopicImage(picture))();
-    return;
-  }
-  const text = event.clipboardData?.getData('text/plain');
-  if (!text?.trim()) return;
+  if (!picture) return;
   event.preventDefault();
-  void guarded(() => pasteMapOutline(text))();
+  void guarded(() => pasteTopicImage(picture))();
 });
 document.addEventListener('copy', (event) => {
   if (!mapClipboardTarget(event) || document.getSelection()?.toString()) return;
@@ -1875,9 +1914,11 @@ async function commitInlineNow() {
   } catch (e) {
     edit.saving = false;
     if (e.status === 409) {
+      // Take the latest board and keep what is being typed, so Enter works again at once.
       try {
-        pending = await api(`/api/workshops/${edit.wsId}`);
-        showPending();
+        const latest = await api(`/api/workshops/${edit.wsId}`);
+        if (ws?.id === latest.id) ws = latest;
+        pending = null;
       } catch {}
     }
     toast(e.message, true);
@@ -2504,6 +2545,7 @@ function bindStep() {
     }
   }
   if (tab === 0 && $('#talk-form')) {
+    $('#transcript')?.addEventListener('change', guarded(saveTranscript));
     $('#talk-form').onsubmit = guarded(async (e) => {
       e.preventDefault();
       await action('discussion', { teamId, transcript: $('#transcript').value, snapshot: true });
@@ -2544,7 +2586,7 @@ function bindStep() {
     (b) =>
       (b.onclick = () =>
         openDialog(
-          `<h2>${esc(ws.teams[b.dataset.image].name)}</h2><img class="image-large" src="data:image/png;base64,${ws.teams[b.dataset.image].image.base64}" alt="アイディア拡大画像"><div class="summary-preview">${summaryHTML(ws.teams[b.dataset.image].discussion)}</div>`,
+          `<h2>${esc(ws.teams[b.dataset.image].name)}</h2><img class="image-large" src="${teamImageUrl(ws.teams[b.dataset.image])}" alt="アイディア拡大画像"><div class="summary-preview">${summaryHTML(ws.teams[b.dataset.image].discussion)}</div>`,
         )),
   );
 }
@@ -2637,7 +2679,8 @@ async function runAI(task, extra = {}) {
     input.value = combined;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     remember();
-    toast('認識した文字を記録に追加しました。「記録を保存」で共有できます。');
+    await saveTranscript();
+    toast('認識した文字を記録に追加しました');
     return;
   }
   if (task === 'summarize' || task === 'pressRelease') {
@@ -2661,6 +2704,37 @@ async function runAI(task, extra = {}) {
           ? `data:${p.result.mime};base64,${p.result.imageBase64}`
           : null
       : null;
+  // A picture is applied at once (a review dialog closed by mistake used to lose a picture
+  // that had already cost credits). Only if that fails does the review dialog below appear,
+  // so the picture can still be applied by hand.
+  if (task === 'image' && imageData) {
+    try {
+      let converted = {};
+      if (typeof p.result.pngBase64 !== 'string') {
+        const img = new Image();
+        img.src = imageData;
+        converted = { pngBase64: await pngFromImage(img) };
+      }
+      ws = await api(`/api/workshops/${ws.id}/apply`, { proposal: p.proposal, ...converted });
+      clearDraft();
+      if (extra.kind === 'graphic') {
+        render();
+        showGraphic();
+        toast('グラレコを作成して保存しました');
+      } else {
+        // A new paper prototype is shown where they are compared: ⑤.
+        tab = 4;
+        render();
+        openDialog(
+          `<h2>ペーパープロトタイプを保存しました</h2><p class="muted">⑤の一覧に追加しました。もう一度作り直すと、この画像は置き換わり、この画像への投票はリセットされます。</p><img class="image-large" src="${esc(imageData)}" alt="生成したペーパープロトタイプ">`,
+        );
+        toast('ペーパープロトタイプを作成して保存しました');
+      }
+      return;
+    } catch (error) {
+      toast(`画像の保存に失敗しました（${error.message}）。下の画面から保存し直せます`, true);
+    }
+  }
   const preview = imageData
       ? `<img class="image-large" id="ai-image-preview" src="${esc(imageData)}" alt="生成画像の適用前プレビュー">`
       : `<div class="proposal">${esc(task === 'pressRelease' ? p.result.text : JSON.stringify(p.result, null, 2))}</div>`;
@@ -3640,8 +3714,12 @@ async function poll() {
       await loadWorkshop(ws.id);
       return;
     }
-    const latest = await api(`/api/workshops/${ws.id}`);
+    const asked = await api(`/api/workshops/${ws.id}?since=${encodeURIComponent(ws.revision)}`);
     if (pointerDragging) return;
+    // Nothing changed: keep the board as it is (only the Notion export state may move).
+    const latest = asked.unchanged
+      ? { ...ws, documentSync: asked.documentSync ?? ws.documentSync }
+      : asked;
     if (tab === 1 && !stateChanged && !listChanged && mapShape(latest) === mapShape(ws)) {
       ws = latest;
       refreshVotingUI();

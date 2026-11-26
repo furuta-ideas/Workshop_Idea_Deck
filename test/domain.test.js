@@ -227,8 +227,13 @@ test('親子の循環を拒否・競合更新は409・不正入力は全体を�
   assert.throws(() =>
     f.act(f.editor, 'node', { teamId: f.team.id, id: a.id, text: a.text, parent: b.id }),
   );
+  // v0.33: a topic edit made from an older view of the workshop is still saved (the voice
+  // log moves the workshop on every few seconds; map edits must not be refused for that).
+  const stale = f.act(f.editor, 'node', { teamId: f.team.id, text: '古い画面からの追加' }, 1);
+  assert.ok(stale.teams[f.team.id].nodes.some((n) => n.text === '古い画面からの追加'));
+  // Workshop-wide settings still need the latest view.
   assert.throws(
-    () => f.act(f.editor, 'node', { teamId: f.team.id, text: '古い更新' }, 1),
+    () => f.act(f.admin, 'settings', { textScale: 130 }, 1),
     (e) => e.status === 409,
   );
   const before = f.store.get('workshops', f.ws.id);

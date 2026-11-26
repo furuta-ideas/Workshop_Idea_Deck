@@ -507,6 +507,13 @@ export function createApp(config = configuration(), overrides = {}) {
       requireThat(!user.scope || user.scope === wsId, 'このワークショップには参加していません', 403);
       let ws = store.get('workshops', wsId);
       access(store, ws, user);
+      if (!route && req.method === 'GET' && url.searchParams.has('since')) {
+        access(store, ws, user);
+        if (String(ws.revision) === url.searchParams.get('since')) {
+          json(res, { unchanged: true, revision: ws.revision, documentSync: ws.documentSync || null });
+          return;
+        }
+      }
       if (!route && req.method === 'GET') {
         json(res, view(ws, user));
         return;
@@ -624,6 +631,14 @@ export function createApp(config = configuration(), overrides = {}) {
         // People who joined by QR code are added to the participants list in Notion.
         void notion.pushMembers(ws).catch((e) => console.error('Notion members:', e.message));
         json(res, view(notion.content.exportNow(ws), user));
+        return;
+      }
+      // A team's current picture (the answers carry only its key).
+      if (route === 'team-image' && req.method === 'GET') {
+        const image = ws.teams[url.searchParams.get('team')]?.image;
+        requireThat(image?.base64, '画像がありません', 404);
+        res.setHeader('Content-Type', 'image/png');
+        res.end(Buffer.from(image.base64, 'base64'));
         return;
       }
       if (route === 'node-image' && req.method === 'GET') {
