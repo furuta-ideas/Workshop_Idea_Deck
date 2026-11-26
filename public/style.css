@@ -3469,7 +3469,7 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
   place-items: center;
   padding: 24px;
   box-sizing: border-box;
-  background: #2f2c7a url('/WorkShop_Top.png') center / cover no-repeat;
+  background: #d9effc url('/WorkShop_Top.png') center / cover no-repeat;
 }
 .opening-card {
   width: min(430px, 100%);
