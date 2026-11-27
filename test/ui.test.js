@@ -2107,3 +2107,43 @@ test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤
   await settle();
   assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'proto-2');
 });
+
+test('DOM: タッチ用の「並列」「子」ボタンでEnter／Insertと同じ位置にトピックを追加する', async (t) => {
+  const f = await setup(t);
+  const type = async (text) => {
+    const input = f.doc.querySelector('#topic-editor');
+    assert.ok(input);
+    input.value = text;
+    input.dispatchEvent(new f.window.Event('input'));
+  };
+  // Nothing typed yet: 並列 on the centre starts a first-level topic.
+  click(f, '#add-sibling-fab');
+  await type('親');
+  // 子 while typing saves the topic and opens its child.
+  click(f, '#add-child-fab');
+  await settle();
+  await type('子ども');
+  // 並列 while typing saves it and opens the next one on the same level.
+  click(f, '#add-sibling-fab');
+  await settle();
+  await type('きょうだい');
+  f.doc.querySelector('#topic-editor').dispatchEvent(new f.window.FocusEvent('blur'));
+  await settle();
+  const byText = (text) => f.team.nodes.find((n) => n.text === text);
+  assert.equal(byText('子ども').parent, byText('親').id);
+  assert.equal(byText('きょうだい').parent, byText('親').id);
+  // A selected topic, not being edited: 子 opens an editor under it.
+  f.doc.querySelector(`[data-node="${byText('子ども').id}"]`).click();
+  await settle();
+  click(f, '#add-child-fab');
+  await type('孫');
+  f.doc.querySelector('#topic-editor').dispatchEvent(new f.window.FocusEvent('blur'));
+  await settle();
+  assert.equal(byText('孫').parent, byText('子ども').id);
+  assert.deepEqual(
+    f.errors.map((e) => e.message),
+    [],
+  );
+  const viewer = await setup(t, '閲覧者');
+  assert.equal(viewer.doc.querySelector('.map-add'), null);
+});
