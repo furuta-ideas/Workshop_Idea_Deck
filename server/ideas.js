@@ -1,5 +1,5 @@
 import { id,hash,newTeam } from './store.js';
-import {requireThat,text} from './domain.js';
+import {requireThat,text,mergeLines} from './domain.js';
 import {deckSlots} from './deck.js';
 export const ideaImageKey=(wsId,key)=>`idea-image:${wsId}:${key}`;
 export function ideaById(ws,ideaId){for(const team of Object.values(ws.teams)){const idea=team.ideas?.find(i=>i.id===ideaId);if(idea)return {team,idea};}return null;}
@@ -8,8 +8,8 @@ export function markIdeaDraft(team){
   team.pendingDiscussion=true;
 }
 export function patchDiscussion(team,p){
-  for(const [key,max] of Object.entries({transcript:100000,headline:100,who:40,what:40,how:120,points:5000,keywords:500,pressRelease:3000}))if(p[key]!==undefined)team.discussion[key]=text(p[key],max);
-  if(p.features!==undefined){requireThat(Array.isArray(p.features)&&p.features.length<=3,'特長は３つまでです');team.discussion.features=p.features.map(v=>{const line=text(v,200);requireThat(!/[\r\n]/.test(line),'特長は１行ずつです');return line;});}
+  for(const [key,max] of Object.entries({transcript:100000,headline:100,who:40,what:40,how:120,points:5000,keywords:500,pressRelease:3000}))if(p[key]!==undefined)team.discussion[key]=key==='transcript'&&p.transcriptBase!==undefined?[...mergeLines(p.transcriptBase,text(p[key],max),team.discussion[key])].slice(-max).join(''):text(p[key],max);
+  if(p.features!==undefined){requireThat(Array.isArray(p.features)&&p.features.length<=3,'特長は３つまでです');team.discussion.features=p.features.map((v,i)=>{if(Array.isArray(p.featuresBase)&&v===p.featuresBase[i])return team.discussion.features?.[i]||'';const line=text(v,200);requireThat(!/[\r\n]/.test(line),'特長は１行ずつです');return line;});}
 }
 // A deck is worth keeping when it has cards, discussion text or an image.
 export function hasDeckContent(team){return !!(team.deck.length || team.image || ['headline','what','who','how','pressRelease','points'].some(k=>team.discussion[k]?.trim()) || team.discussion.features?.some(Boolean));}

@@ -147,6 +147,7 @@ export function createApp(config = configuration(), overrides = {}) {
   const TRANSCRIPT_MAX = 100000,
     TRANSCRIPT_KEEP = 60000;
   const tailText = (v) => [...String(v).trim()].slice(-TRANSCRIPT_MAX).join('');
+  const compacting = new Set();
   const grownTranscript = async (current, words, email) => {
     const all = [...`${current}\n${words}`.trim()];
     if (all.length <= TRANSCRIPT_MAX) return all.join('');
@@ -163,6 +164,44 @@ export function createApp(config = configuration(), overrides = {}) {
       (summary ? `【ここまでの議論の要約】\n${summary}\n\n【続きの記録】\n` : '') +
       all.slice(-TRANSCRIPT_KEEP).join('')
     );
+  };
+  // Add words to a team's voice log. Several members record at once, and making the summary
+  // of a full log takes a while: words added meanwhile are kept, and only one summary is made.
+  const appendTranscript = async (wsId, user, teamId, words) => {
+    const key = `${wsId}:${teamId}`;
+    const read = () => {
+      const ws = store.get('workshops', wsId);
+      access(store, ws, user, true);
+      return { ws, team: teamFor(ws, user, teamId) };
+    };
+    let { ws, team } = read();
+    const before = team.discussion.transcript;
+    if (compacting.has(key))
+      team.discussion.transcript = `${before}\n${words}`.trim();
+    else {
+      compacting.add(key);
+      let next;
+      try {
+        next = await grownTranscript(before, words, user.email);
+      } finally {
+        compacting.delete(key);
+      }
+      ({ ws, team } = read());
+      const now = team.discussion.transcript;
+      team.discussion.transcript =
+        now === before
+          ? next
+          : tailText(now.startsWith(before) ? next + now.slice(before.length) : `${now}\n${words}`);
+    }
+    return { ws, team };
+  };
+  // Making a picture or a text costs credits: one at a time per team and kind.
+  const generating = new Set();
+  const generationNames = {
+    image: 'ペーパープロト',
+    graphic: 'グラレコ',
+    summarize: 'たたき台',
+    pressRelease: '模擬プレス',
   };
   // The QR code as an SVG picture, drawn from the code's own squares. (The library's PNG
   // output needs Node's zlib streams, which a Cloudflare Worker does not have.)
@@ -188,6 +227,11 @@ export function createApp(config = configuration(), overrides = {}) {
   };
   const userFor = (req) => {
     const user = auth.user(req);
+    // A guest session never has admin rights, whatever the address.
+    if (user.scope) {
+      user.admin = false;
+      return user;
+    }
     user.admin =
       !!user.admin ||
       store
@@ -197,8 +241,6 @@ export function createApp(config = configuration(), overrides = {}) {
             !w.deleted &&
             w.members[user.email]?.role === '管理者',
         );
-    // A guest session never has admin rights, whatever the address.
-    if (user.scope) user.admin = false;
     return user;
   };
   const json = (res, value, status = 200) => {
@@ -218,6 +260,14 @@ export function createApp(config = configuration(), overrides = {}) {
     } catch {
       throw new Fault(400, 'JSON形式が不正です');
     }
+  };
+  // Pictures are asked for by a key of their content, so the browser may keep them: without
+  // this every vote made every participant download every picture again.
+  const sendPicture = (res, url, type, base64) => {
+    res.setHeader('Content-Type', type);
+    if (url.searchParams.get('v'))
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+    res.end(Buffer.from(base64, 'base64'));
   };
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -563,8 +613,7 @@ export function createApp(config = configuration(), overrides = {}) {
         const found = ideaById(ws, url.searchParams.get('idea')),
           image = found?.idea.image && store.get('kv', ideaImageKey(ws.id, found.idea.image.key));
         requireThat(image, '画像がありません', 404);
-        res.setHeader('Content-Type', 'image/png');
-        res.end(Buffer.from(image.base64, 'base64'));
+        sendPicture(res, url, 'image/png', image.base64);
         return;
       }
       if (route === 'idea-restore' && req.method === 'POST') {
@@ -637,8 +686,7 @@ export function createApp(config = configuration(), overrides = {}) {
       if (route === 'team-image' && req.method === 'GET') {
         const image = ws.teams[url.searchParams.get('team')]?.image;
         requireThat(image?.base64, '画像がありません', 404);
-        res.setHeader('Content-Type', 'image/png');
-        res.end(Buffer.from(image.base64, 'base64'));
+        sendPicture(res, url, 'image/png', image.base64);
         return;
       }
       if (route === 'node-image' && req.method === 'GET') {
@@ -647,8 +695,7 @@ export function createApp(config = configuration(), overrides = {}) {
           `node-image:${ws.id}:${url.searchParams.get('team')}:${url.searchParams.get('node')}`,
         );
         requireThat(image?.base64, '画像がありません', 404);
-        res.setHeader('Content-Type', image.mime);
-        res.end(Buffer.from(image.base64, 'base64'));
+        sendPicture(res, url, image.mime, image.base64);
         return;
       }
       if (route === 'node-image' && req.method === 'POST') {
@@ -705,8 +752,7 @@ export function createApp(config = configuration(), overrides = {}) {
       if (route === 'graphic' && req.method === 'GET') {
         const image = store.get('kv', `graphic:${ws.id}:${url.searchParams.get('team')}`);
         requireThat(image?.base64, '画像がありません', 404);
-        res.setHeader('Content-Type', 'image/png');
-        res.end(Buffer.from(image.base64, 'base64'));
+        sendPicture(res, url, 'image/png', image.base64);
         return;
       }
       if (route === 'shelf' && req.method === 'POST') {
@@ -822,19 +868,11 @@ export function createApp(config = configuration(), overrides = {}) {
       // ① voice log typed by the browser's own speech recognition (no AI credits).
       if (route === 'transcript' && req.method === 'POST') {
         access(store, ws, user, true);
-        const before = teamFor(ws, user, body.teamId).discussion.transcript;
+        teamFor(ws, user, body.teamId);
         const words = text(body.text, 5000);
         requireThat(words, '追加する文字がありません');
         rateLimit(store, `voice-text:${user.email}`, 200, 600000);
-        const next = await grownTranscript(before, words, user.email);
-        ws = store.get('workshops', wsId);
-        access(store, ws, user, true);
-        const team = teamFor(ws, user, body.teamId);
-        // Someone else added words while the summary was being made: keep theirs too.
-        team.discussion.transcript =
-          team.discussion.transcript === before
-            ? next
-            : tailText(`${team.discussion.transcript}\n${words}`);
+        ({ ws } = await appendTranscript(wsId, user, body.teamId, words));
         ws.revision++;
         store.put('workshops', ws.id, ws);
         if (ws.notion)
@@ -908,7 +946,20 @@ export function createApp(config = configuration(), overrides = {}) {
           );
           input = { audio: body.audio, mimeType: body.mimeType };
         }
-        const result = await ai.run(body.task, input, user.email, overrides);
+        const kind = body.task === 'image' && body.kind === 'graphic' ? 'graphic' : body.task;
+        const busy = generationNames[kind] && `${wsId}:${body.teamId}:${kind}`;
+        requireThat(
+          !busy || !generating.has(busy),
+          `同じ班の人が「${generationNames[kind]}」を作成中です。できあがると画面に反映されます`,
+          409,
+        );
+        if (busy) generating.add(busy);
+        let result;
+        try {
+          result = await ai.run(body.task, input, user.email, overrides);
+        } finally {
+          if (busy) generating.delete(busy);
+        }
         ws = store.get('workshops', wsId);
         access(store, ws, user, true);
         teamFor(ws, user, body.teamId);
@@ -937,9 +988,9 @@ export function createApp(config = configuration(), overrides = {}) {
           p?.type === 'ai' && p.email === user.email && p.wsId === wsId && p.expires > Date.now(),
           '提案が無効または期限切れです',
         );
-        const team = teamFor(ws, user, p.teamId),
-          r = p.result;
-        const mapBefore = captureMap(ws, team);
+        let team = teamFor(ws, user, p.teamId);
+        const r = p.result;
+        let mapBefore = captureMap(ws, team);
         if (p.task === 'image' && p.kind === 'graphic') {
           // Kept apart from the paper prototype: no deck, no votes.
           const image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : body.pngBase64);
@@ -961,13 +1012,12 @@ export function createApp(config = configuration(), overrides = {}) {
             const words = text(r.text, 500);
             requireThat(words, '文字起こしが空でした');
             team.nodes.push({ id: id(), text: words, parent: null, group: 0 });
-          } else
+          } else {
             // ① keeps recording for hours: when the log is full, the oldest part goes.
-            team.discussion.transcript = await grownTranscript(
-              team.discussion.transcript,
-              text(r.text, 30000),
-              user.email,
-            );
+            // (Others may edit while its summary is made, so the workshop is read again.)
+            ({ ws, team } = await appendTranscript(wsId, user, p.teamId, text(r.text, 30000)));
+            mapBefore = captureMap(ws, team);
+          }
         } else if (p.task === 'summarize') {
           for (const [key, max] of Object.entries({
             headline: 100,
@@ -977,7 +1027,9 @@ export function createApp(config = configuration(), overrides = {}) {
             points: 5000,
             keywords: 500,
           }))
-            if (r[key] !== undefined) team.discussion[key] = text(r[key], max);
+            // A model sometimes answers longer than asked: cut it, rather than lose the answer.
+            if (r[key] !== undefined)
+              team.discussion[key] = [...String(r[key]).trim()].slice(0, max).join('');
           // 「たたき台を生成」 also drafts the three features, one line each.
           if (Array.isArray(r.features))
             team.discussion.features = [0, 1, 2].map((i) =>
@@ -997,6 +1049,8 @@ export function createApp(config = configuration(), overrides = {}) {
               requireThat(!seen.has(nodeId), '分類が重複しています', 502);
               seen.add(nodeId);
               const node = team.nodes.find((n) => n.id === nodeId);
+              // A topic the AI chat grouped may have been deleted since: skip it.
+              if (!node && p.fromChat) continue;
               requireThat(node, '分類項目が不正です', 502);
               node.group = i;
             }

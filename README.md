@@ -82,6 +82,7 @@ node --test --test-concurrency=1
 - [Notion本文同期 v0.5](docs/SPEC-v0.5.md)
 - [更新仕様 v0.4](docs/SPEC-v0.4.md)
 - [AIファシリテータ初版md](config/ai-facilitator.md)
+- [複数人での同時利用テスト v0.37](docs/MULTIUSER.md)
 - [確定仕様書 v0.3](docs/SPEC-v0.3.md)
 - [Notion設定・テンプレート・障害復旧](docs/NOTION.md)
 - [AI認可・Gateway契約](docs/AI-GATEWAY.md)

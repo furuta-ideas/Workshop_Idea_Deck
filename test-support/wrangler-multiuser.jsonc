@@ -1,0 +1,9 @@
+{
+  "name": "workshop-multiuser-proof",
+  "main": "multiuser-worker.js",
+  "compatibility_date": "2026-10-19",
+  "assets": { "directory": "../.cloudflare-assets", "binding": "ASSETS", "run_worker_first": true },
+  "durable_objects": { "bindings": [{ "name": "APP_STATE", "class_name": "MultiUserProof" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MultiUserProof"] }],
+  "rules": [{ "type": "Text", "globs": ["**/ai-facilitator.md"], "fallthrough": false }],
+}

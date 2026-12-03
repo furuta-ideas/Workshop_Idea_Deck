@@ -72,6 +72,8 @@ let me,
   toastTimer,
   polling = false;
 const drafts = new Map();
+// For each draft, the shared text the person started from (see typedChanges).
+const draftBases = new Map();
 // ?join=<id>: the QR code shown on the projector. Anyone whose email passes the one-time
 // code becomes an editor of that workshop.
 const joinId = new URL(location.href).searchParams.get('join');
@@ -130,7 +132,13 @@ async function api(path, body) {
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const data = await response.json();
+  // A busy or over-quota server answers with an error page instead of data.
+  const data = await response.json().catch(() => null);
+  if (!data)
+    throw Object.assign(
+      Error(`サーバーが混み合っているか、利用上限に達しています（${response.status}）。少し待ってください`),
+      { status: response.status },
+    );
   if (!response.ok) {
     if (response.status === 401 && me) {
       me = null;
@@ -178,38 +186,109 @@ function remember() {
   // Only text being typed is kept as a draft; untouched fields must follow the shared data
   // (the ① voice log keeps growing while other tabs are open).
   if (!ws || !team() || !editing) return;
-  const values = {};
-  $$('[data-draft]').forEach((el) => (values[el.dataset.draft] = el.value));
-  drafts.set(`${ws.id}/${teamId}/${tab}`, values);
+  const fields = $$('[data-draft]');
+  if (!fields.length) return;
+  // Only the fields this person changed are kept (and later sent): the others must not
+  // overwrite what other members of the team write in the meantime.
+  const values = {},
+    bases = {};
+  for (const el of fields)
+    if (el.value !== el.defaultValue) {
+      values[el.dataset.draft] = el.value;
+      bases[el.dataset.draft] = el.defaultValue;
+    }
+  const key = `${ws.id}/${teamId}/${tab}`;
+  drafts.set(key, values);
+  draftBases.set(key, bases);
 }
 function restore() {
-  const values = drafts.get(`${ws?.id}/${teamId}/${tab}`);
+  const key = `${ws?.id}/${teamId}/${tab}`,
+    values = drafts.get(key);
   if (values)
     $$('[data-draft]').forEach((el) => {
-      if (values[el.dataset.draft] !== undefined) el.value = values[el.dataset.draft];
+      const name = el.dataset.draft;
+      if (values[name] === undefined) return;
+      if (draftBases.get(key)?.[name] !== undefined) el.defaultValue = draftBases.get(key)[name];
+      el.value = values[name];
     });
 }
+function forgetDraft(key) {
+  drafts.delete(key);
+  draftBases.delete(key);
+}
 function clearDraft() {
-  drafts.delete(`${ws.id}/${teamId}/${tab}`);
+  forgetDraft(`${ws.id}/${teamId}/${tab}`);
   editing = false;
+}
+// After a save: what was sent is no longer a change; anything typed since stays a draft.
+function markSaved(sent) {
+  const values = { transcript: sent.transcript, headline: sent.headline, who: sent.who, what: sent.what, how: sent.how, pressRelease: sent.pressRelease };
+  sent.features?.forEach((v, i) => {
+    if (v !== sent.featuresBase?.[i]) values['feature-' + i] = v;
+  });
+  for (const step of [0, 3]) {
+    const key = `${ws.id}/${teamId}/${step}`,
+      draft = drafts.get(key);
+    if (!draft) continue;
+    for (const [name, value] of Object.entries(values))
+      if (value !== undefined && draft[name]?.replace(/\s*\n\s*/g, ' ') === value.replace(/\s*\n\s*/g, ' '))
+        delete draft[name];
+    if (!Object.keys(draft).length) forgetDraft(key);
+  }
+  let typing = false;
+  for (const el of $$('[data-draft]')) {
+    const value = values[el.dataset.draft];
+    if (value !== undefined && el.value.replace(/\s*\n\s*/g, ' ') === value.replace(/\s*\n\s*/g, ' '))
+      el.defaultValue = el.value;
+    else if (el.value !== el.defaultValue) typing = true;
+  }
+  editing = typing;
+  if (typing) remember();
+}
+// The outline and voice-log fields this person changed on the screen that is open.
+function typedChanges() {
+  const changes = {};
+  for (const el of $$('[data-draft]')) {
+    if (el.value === el.defaultValue) continue;
+    const name = el.dataset.draft;
+    if (name.startsWith('feature-')) continue;
+    changes[name] = el.value;
+    if (name === 'transcript') changes.transcriptBase = el.defaultValue;
+  }
+  const lines = [0, 1, 2].map((i) => $('#feature-' + i));
+  if (lines.some((el) => el && el.value !== el.defaultValue)) {
+    const line = (v) => String(v ?? '').replace(/\s*\n\s*/g, ' ');
+    const current = (i) => team().discussion.features?.[i] || '';
+    changes.featuresBase = lines.map((el, i) => line(el ? el.defaultValue : current(i)));
+    changes.features = lines.map((el, i) => line(el ? el.value : current(i)));
+  }
+  return changes;
 }
 async function action(action, payload) {
   const activeWs = ws.id,
     activeTeam = teamId;
+  // Workshop-wide settings are refused when anything changed since they were read, and in a
+  // busy workshop something always has: read the latest revision just before.
+  const revision = ['settings', 'addTeam'].includes(action)
+    ? (await api(`/api/workshops/${ws.id}`)).revision
+    : ws.revision;
   const result = await api(`/api/workshops/${ws.id}/action`, {
     action,
     payload,
-    revision: ws.revision,
+    revision,
     requestId: crypto.randomUUID(),
   });
   if (ws?.id !== activeWs || teamId !== activeTeam) return result;
   ws = result;
   pending = null;
-  clearDraft();
+  if (['clearIdea', 'restoreIdea'].includes(action)) {
+    clearDraft();
+    forgetDraft(`${ws.id}/${teamId}/3`);
+  } else if (action === 'discussion') markSaved(payload);
   if (action === 'vote' && tab === 1 && !inlineEdit) {
     refreshVotingUI();
     updateClocks();
-  } else render();
+  } else renderKeeping();
   scheduleAdvice(
     {
       node: payload.id ? 'card_updated' : 'card_created',
@@ -642,25 +721,26 @@ function emptyWorkshopCopy() {
 async function saveTypedText() {
   if (!ws || !team() || !editableTeam()) return;
   const draft = (step) => drafts.get(`${ws.id}/${teamId}/${step}`);
-  const payload = {};
-  const outline = tab === 3 && editing && $('#discussion-form') ? null : draft(3);
-  if (tab === 3 && editing && $('#discussion-form')) {
-    const { transcript, ...fields } = discussionValues();
-    Object.assign(payload, fields);
-  } else if (outline) {
+  const base = (step, name) => draftBases.get(`${ws.id}/${teamId}/${step}`)?.[name];
+  const open = (tab === 0 && $('#transcript')) || (tab === 3 && $('#discussion-form'));
+  const payload = open && editing ? typedChanges() : {};
+  const outline = tab === 3 && open ? null : draft(3);
+  if (outline) {
     for (const key of ['headline', 'who', 'what', 'how', 'pressRelease'])
       if (outline[key] !== undefined) payload[key] = outline[key];
-    if ([0, 1, 2].some((i) => outline['feature-' + i] !== undefined))
-      payload.features = [0, 1, 2].map((i) =>
-        String(outline['feature-' + i] ?? team().discussion.features?.[i] ?? '').replace(/\s*\n\s*/g, ' '),
-      );
+    if ([0, 1, 2].some((i) => outline['feature-' + i] !== undefined)) {
+      const line = (v) => String(v ?? '').replace(/\s*\n\s*/g, ' ');
+      const current = (i) => team().discussion.features?.[i] || '';
+      payload.featuresBase = [0, 1, 2].map((i) => line(base(3, 'feature-' + i) ?? current(i)));
+      payload.features = [0, 1, 2].map((i) => line(outline['feature-' + i] ?? payload.featuresBase[i]));
+    }
   }
-  if (tab === 0 && editing && $('#transcript')) payload.transcript = $('#transcript').value;
-  else if (draft(0)?.transcript !== undefined) payload.transcript = draft(0).transcript;
+  if (!(tab === 0 && open) && draft(0)?.transcript !== undefined) {
+    payload.transcript = draft(0).transcript;
+    payload.transcriptBase = base(0, 'transcript');
+  }
   if (!Object.keys(payload).length) return;
   await action('discussion', { teamId, ...payload });
-  drafts.delete(`${ws.id}/${teamId}/0`);
-  drafts.delete(`${ws.id}/${teamId}/3`);
 }
 // What the last 「Notionへエクスポート」 did.
 function exportStatus() {
@@ -997,7 +1077,7 @@ async function adoptOption(option) {
     const features = [...(d.features || ['', '', ''])];
     while (features.length < 3) features.push('');
     features[Number(option.field.slice(-1)) - 1] = option.value;
-    return action('discussion', { teamId, features });
+    return action('discussion', { teamId, features, featuresBase: d.features || ['', '', ''] });
   }
   return action('discussion', { teamId, [option.field]: option.value });
 }
@@ -1591,32 +1671,40 @@ async function saveTranscript() {
     activeTeam = teamId,
     key = `${activeWs}/${activeTeam}/0`,
     text = input.value;
+  if (text === input.defaultValue) return void (editing = false);
   const result = await api(`/api/workshops/${ws.id}/action`, {
     action: 'discussion',
-    payload: { teamId: activeTeam, transcript: text },
+    payload: { teamId: activeTeam, transcript: text, transcriptBase: input.defaultValue },
     revision: ws.revision,
     requestId: crypto.randomUUID(),
   });
   if (ws?.id !== activeWs) return;
   ws = result;
   pending = null;
-  if (drafts.get(key)?.transcript === text) drafts.delete(key);
-  if (tab === 0 && teamId === activeTeam && $('#transcript')?.value === text) editing = false;
+  if (drafts.get(key)?.transcript === text) forgetDraft(key);
+  const now = $('#transcript');
+  if (tab === 0 && teamId === activeTeam && now?.value === text) {
+    editing = false;
+    // Lines others added meanwhile were merged in by the server: show them.
+    now.value = now.defaultValue = ws.teams[activeTeam].discussion.transcript;
+  }
 }
 async function saveOutline() {
   if (!editing || !$('#discussion-form') || !editableTeam()) return;
   const activeWs = ws.id,
-    activeTeam = teamId;
+    activeTeam = teamId,
+    changes = typedChanges();
+  if (!Object.keys(changes).length) return void (editing = false);
   const result = await api(`/api/workshops/${ws.id}/action`, {
     action: 'discussion',
-    payload: { teamId, ...discussionValues() },
+    payload: { teamId, ...changes },
     revision: ws.revision,
     requestId: crypto.randomUUID(),
   });
   if (ws?.id !== activeWs || teamId !== activeTeam) return;
   ws = result;
   pending = null;
-  clearDraft();
+  markSaved(changes);
 }
 // ④ 模擬プレスの作成: the deck chosen in ③, the outline of the idea on one screen, and below
 // them the generated press release.
@@ -1913,12 +2001,15 @@ async function commitInlineNow() {
     return true;
   } catch (e) {
     edit.saving = false;
-    if (e.status === 409) {
+    if ([400, 404, 409].includes(e.status)) {
       // Take the latest board and keep what is being typed, so Enter works again at once.
       try {
         const latest = await api(`/api/workshops/${edit.wsId}`);
         if (ws?.id === latest.id) ws = latest;
         pending = null;
+        // The topic it hung on was deleted by another member: it goes to the centre.
+        if (edit.isNew && edit.anchorId !== 'theme' && !team()?.nodes.some((n) => n.id === edit.anchorId))
+          Object.assign(edit, { anchorId: 'theme', parent: 'theme', placement: 'child' });
       } catch {}
     }
     toast(e.message, true);
@@ -2427,10 +2518,11 @@ function bindStep() {
               : busyLabels[b.dataset.ai] || 'AIが処理しています…',
           );
           try {
-            if (tab === 3) await action('discussion', { teamId, ...discussionValues() });
-            // The picture uses what is in the record right now, typed text included.
-            if (graphic && tab === 0 && editing)
-              await action('discussion', { teamId, transcript: $('#transcript').value });
+            // The AI uses what is on the screen right now, typed text included.
+            if (tab === 3 || (graphic && tab === 0 && editing)) {
+              const changes = typedChanges();
+              if (Object.keys(changes).length) await action('discussion', { teamId, ...changes });
+            }
             $$('[data-ai]').forEach((button) => (button.disabled = true));
             await runAI(b.dataset.ai, graphic ? { kind: 'graphic' } : {});
           } finally {
@@ -2453,7 +2545,7 @@ function bindStep() {
     );
     const add = async (nodeId, index) => {
       if (!editableTeam()) throw Error('他チームは閲覧のみです');
-      if (editing) await action('discussion', { teamId, ...discussionValues() });
+      if (editing) await action('discussion', { teamId, ...typedChanges() });
       if (!team().nodes.some((n) => n.id === nodeId))
         throw Error('配置するカードを確認してください');
       const slots = deckPositions(),
@@ -2507,7 +2599,7 @@ function bindStep() {
     $$('[data-remove-deck]').forEach(
       (b) =>
         (b.onclick = guarded(async () => {
-          if (editing) await action('discussion', { teamId, ...discussionValues() });
+          if (editing) await action('discussion', { teamId, ...typedChanges() });
           await action('deck', {
             teamId,
             ids: team().deck.filter((x) => x !== b.dataset.removeDeck),
@@ -2517,7 +2609,7 @@ function bindStep() {
     );
     // ③ deck history: the deck being left is saved with its unsent edits.
     const switchDeck = async (name, payload, message) => {
-      await action(name, { teamId, ...discussionValues(), ...payload });
+      await action(name, { teamId, ...typedChanges(), ...payload });
       clearDraft();
       render();
       toast(message);
@@ -2542,7 +2634,7 @@ function bindStep() {
     if ($('#discussion-form')) {
       $('#discussion-form').onsubmit = guarded(async (e) => {
         e.preventDefault();
-        await action('discussion', { teamId, ...discussionValues(), snapshot: true });
+        await action('discussion', { teamId, ...typedChanges(), snapshot: true });
         toast(
           ws.notion ? '記録を保存しました。Notionの履歴に追加します' : '議論の記録を保存しました',
         );
@@ -2566,7 +2658,7 @@ function bindStep() {
     $('#transcript')?.addEventListener('change', guarded(saveTranscript));
     $('#talk-form').onsubmit = guarded(async (e) => {
       e.preventDefault();
-      await action('discussion', { teamId, transcript: $('#transcript').value, snapshot: true });
+      await action('discussion', { teamId, ...typedChanges(), snapshot: true });
       toast(ws.notion ? '記録を保存しました。Notionの履歴に追加します' : '議論の記録を保存しました');
     });
     $('#record-discussion').onclick = guarded(async () => {
@@ -2653,12 +2745,31 @@ function summaryHTML(d) {
     .join('\n')}`;
 }
 async function runAI(task, extra = {}) {
-  const origin = { workshop: ws.id, teamId, tab };
+  const origin = { workshop: ws.id, teamId, tab, teamName: team().name };
+  const stayed = () => ws?.id === origin.workshop && teamId === origin.teamId && tab === origin.tab;
+  // A result is saved to the team that asked for it, wherever the person is by then: it
+  // takes minutes and costs credits, so it must not be thrown away.
+  const applyResult = async (converted = {}) => {
+    const result = await api(`/api/workshops/${origin.workshop}/apply`, {
+      proposal: p.proposal,
+      ...converted,
+    });
+    if (stayed()) {
+      ws = result;
+      clearDraft();
+      return true;
+    }
+    if (ws?.id === origin.workshop && !editing && !inlineEdit) {
+      ws = result;
+      render();
+    }
+    return false;
+  };
   if (editing && !(task === 'transcribe' && extra.destination === 'map'))
     throw Error('AI処理の前に、入力した内容を保存してください。');
   toast('承認済みの接続先で処理しています…');
   const p = await api(`/api/workshops/${ws.id}/ai`, { task, teamId, ...extra });
-  if (origin.workshop !== ws?.id || origin.teamId !== teamId || origin.tab !== tab)
+  if (['transcribe', 'questions'].includes(task) && !stayed())
     throw Error(
       '処理中に画面が切り替わりました。元のチームの画面で結果を確認してください。録音は保持しています。',
     );
@@ -2702,8 +2813,9 @@ async function runAI(task, extra = {}) {
     return;
   }
   if (task === 'summarize' || task === 'pressRelease') {
-    ws = await api(`/api/workshops/${ws.id}/apply`, { proposal: p.proposal });
-    clearDraft();
+    const label = task === 'summarize' ? 'たたき台' : '模擬プレス';
+    if (!(await applyResult()))
+      return toast(`${origin.teamName}の${label}を作成して保存しました`);
     if (task === 'pressRelease') pressEditOpen = false;
     render();
     if (task === 'pressRelease') $('#press-panel')?.scrollIntoView?.({ block: 'start' });
@@ -2733,8 +2845,10 @@ async function runAI(task, extra = {}) {
         img.src = imageData;
         converted = { pngBase64: await pngFromImage(img) };
       }
-      ws = await api(`/api/workshops/${ws.id}/apply`, { proposal: p.proposal, ...converted });
-      clearDraft();
+      if (!(await applyResult(converted)))
+        return toast(
+          `${origin.teamName}の${extra.kind === 'graphic' ? 'グラレコ' : 'ペーパープロトタイプ'}を作成して保存しました`,
+        );
       if (extra.kind === 'graphic') {
         render();
         showGraphic();
@@ -2862,7 +2976,7 @@ async function processRecording(session) {
   try {
     session.payload ||= await recordingPayload(session.blob);
     if (session.destination === 'discussion' && editing)
-      await action('discussion', { teamId, ...discussionValues() });
+      await action('discussion', { teamId, ...typedChanges() });
     await runAI('transcribe', { ...session.payload, destination: session.destination });
   } catch (error) {
     session.error = error.message;
@@ -3228,7 +3342,17 @@ const talkEndMark = (session) =>
 // Recognised sentences are sent every few seconds, in order.
 function talkFlush(session) {
   if (!session.buffer.length) return talkFinished(session);
-  const words = session.buffer.splice(0).join('。') + '。';
+  // The server takes 5,000 characters at a time. After a network outage much more may be
+  // waiting: sent all at once it was refused for good, and nothing was saved any more.
+  if ([...session.buffer[0]].length > 4800) {
+    const long = [...session.buffer.shift()];
+    session.buffer.unshift(long.slice(0, 4800).join(''), long.slice(4800).join(''));
+  }
+  let count = 1,
+    size = session.buffer[0].length;
+  while (count < session.buffer.length && size + session.buffer[count].length + 1 < 4800)
+    size += session.buffer[count++].length + 1;
+  const words = session.buffer.splice(0, count).join('。') + '。';
   session.waiting++;
   session.queue = session.queue.then(async () => {
     try {
@@ -3238,6 +3362,7 @@ function talkFlush(session) {
       });
       talkApplied(session, latest, words);
       session.error = '';
+      if (talk !== session && session.buffer.length) talkFlush(session);
     } catch (e) {
       session.buffer.unshift(words.replace(/。$/, ''));
       session.error = `保存を再試行しています：${e.message}`;
@@ -3348,8 +3473,12 @@ function talkApplied(session, latest, words) {
   if (ws?.id !== session.workshop || teamId !== session.teamId || tab !== 0) {
     // A draft typed in ① earlier gets the new words too, so saving it later loses nothing.
     const draft = drafts.get(`${session.workshop}/${session.teamId}/0`);
-    if (draft?.transcript !== undefined)
+    if (draft?.transcript !== undefined) {
       draft.transcript = [draft.transcript.trim(), words].filter(Boolean).join('\n');
+      const bases = draftBases.get(`${session.workshop}/${session.teamId}/0`);
+      if (bases?.transcript !== undefined)
+        bases.transcript = [bases.transcript.trim(), words].filter(Boolean).join('\n');
+    }
     return;
   }
   // On the other tabs the regular refresh picks the new record up.
@@ -3357,12 +3486,15 @@ function talkApplied(session, latest, words) {
   if (editing && input) {
     // Text being typed stays; the new words join it, as they already did on the server.
     ws = latest;
-    input.value = [input.value.trim(), words].filter(Boolean).join('\n');
+    const typed = input.value,
+      base = input.defaultValue;
+    input.defaultValue = [base.trim(), words].filter(Boolean).join('\n');
+    input.value = [typed.trim(), words].filter(Boolean).join('\n');
     remember();
     input.scrollTop = input.scrollHeight;
   } else if (!modal.open) {
     ws = latest;
-    render();
+    renderKeeping();
   }
 }
 function updateClocks() {
@@ -3461,7 +3593,7 @@ async function settings() {
     $('#meta-form').onsubmit = guarded(async (e) => {
       e.preventDefault();
       ws = await api(`/api/workshops/${ws.id}/meta`, {
-        revision: ws.revision,
+        revision: (await api(`/api/workshops/${ws.id}`)).revision,
         name: $('#meta-name').value,
         theme: $('#meta-theme').value,
         status: $('#meta-status').value,
@@ -3471,7 +3603,10 @@ async function settings() {
     });
     $('#delete-workshop').onclick = guarded(async () => {
       if (!confirm('このWSを削除し、参加者の閲覧を停止しますか？管理者の記録は残ります。')) return;
-      ws = await api(`/api/workshops/${ws.id}/meta`, { revision: ws.revision, deleted: true });
+      ws = await api(`/api/workshops/${ws.id}/meta`, {
+        revision: (await api(`/api/workshops/${ws.id}`)).revision,
+        deleted: true,
+      });
       modal.close();
       workshops = await api('/api/workshops');
       render();
@@ -3698,12 +3833,101 @@ function showPending() {
     };
 }
 let pollTrouble = '';
+// Every refresh is a request, and a room of thirty makes many: while a workshop is open the
+// account and the list are asked about only now and then.
+const POLL_MS = 5000,
+  ACCOUNT_MS = 30000;
+let accountAt = 0;
+// What the open step shows. Another team's work changes the workshop too, and redrawing for
+// it took away the cursor and the scroll position every few seconds.
+function screenShape(w) {
+  const t = w.teams[teamId],
+    outline = (d) => ({ ...d, transcript: undefined, rounds: undefined });
+  const common = [
+    w.name,
+    w.theme,
+    w.status,
+    w.deleted,
+    w.role,
+    w.myTeam,
+    w.textScale,
+    w.character,
+    w.creationError,
+    w.notion?.pageId,
+    w.notion?.error,
+    w.notion?.conflict,
+    w.notion?.provisioning,
+    w.budgets,
+    w.durations,
+    w.timers,
+    w.members,
+    Object.values(w.teams).map((x) => [x.id, x.name]),
+  ];
+  const step =
+    tab === 0
+      ? [t?.discussion.transcript, t?.graphic]
+      : tab === 4
+        ? [
+            w.votes.ideas,
+            Object.values(w.teams).map((x) => [x.image?.key, x.ideas, x.activeIdeaId, outline(x.discussion)]),
+          ]
+        : [
+            t?.nodes,
+            t?.deck,
+            t?.deckSlots,
+            t?.ideas,
+            t?.activeIdeaId,
+            t?.image?.key,
+            t?.graphic,
+            t && (tab === 3 ? outline(t.discussion) : null),
+            t?.nodes.map((n) => [w.votes.cards.totals[n.id], w.votes.cards.mine[n.id]]),
+            Object.values(w.votes.cards.mine),
+          ];
+  return JSON.stringify([common, step]);
+}
+// A redraw caused by someone else keeps the cursor and the scroll positions.
+const keptScroll = ['.main', '#transcript', '#step-content', '.sidebar', '.sticky-grid', '.ideas-grid', '.press-panel', '.outline-panel', '.talk-panel', '.map-scroll'];
+function renderKeeping() {
+  const focused = document.activeElement,
+    id = focused && app.contains(focused) ? focused.id : '',
+    caret = id && typeof focused.selectionStart === 'number' ? [focused.selectionStart, focused.selectionEnd] : null,
+    positions = keptScroll.map((q) => {
+      const el = $(q);
+      if (!el) return null;
+      // The voice log read at its end keeps following the newest words.
+      const end = q === '#transcript' && el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+      return [end ? Infinity : el.scrollTop, el.scrollLeft];
+    }),
+    page = [window.scrollX, window.scrollY];
+  render();
+  const scroll = () =>
+    keptScroll.forEach((q, i) => {
+      const el = $(q);
+      if (!el || !positions[i]) return;
+      const [top, left] = positions[i];
+      el.scrollTop = top === Infinity ? el.scrollHeight : top;
+      el.scrollLeft = left;
+    });
+  scroll();
+  // The map gets its size in the next frame.
+  if (tab === 1) requestAnimationFrame(scroll);
+  if (page[0] || page[1]) window.scrollTo(...page);
+  const next = id && document.getElementById(id);
+  if (next && id !== 'topic-editor') {
+    next.focus({ preventScroll: true });
+    if (caret)
+      try {
+        next.setSelectionRange(...caret);
+      } catch {}
+  }
+}
 async function poll() {
   if (
     !sessionEntered ||
     !me ||
     inlineEdit ||
     polling ||
+    document.visibilityState === 'hidden' ||
     modal.open ||
     recording ||
     recordingStarting ||
@@ -3714,7 +3938,11 @@ async function poll() {
     return;
   polling = true;
   try {
-    const [latestMe, latestList] = await Promise.all([api('/api/me'), api('/api/workshops')]);
+    const account = !ws || Date.now() - accountAt >= ACCOUNT_MS;
+    const [latestMe, latestList] = account
+      ? await Promise.all([api('/api/me'), api('/api/workshops')])
+      : [me, workshops];
+    if (account) accountAt = Date.now();
     if (pointerDragging) return;
     const roleChanged = latestMe.admin !== me.admin;
     const stateChanged = latestMe.notion.state !== me.notion.state;
@@ -3732,8 +3960,11 @@ async function poll() {
       await loadWorkshop(ws.id);
       return;
     }
-    const asked = await api(`/api/workshops/${ws.id}?since=${encodeURIComponent(ws.revision)}`);
-    if (pointerDragging) return;
+    const askedFor = ws.id;
+    const asked = await api(`/api/workshops/${askedFor}?since=${encodeURIComponent(ws.revision)}`);
+    if (pointerDragging || ws?.id !== askedFor) return;
+    // An answer older than what a save of this browser already returned is dropped.
+    if (!asked.unchanged && asked.revision < ws.revision) return;
     // Nothing changed: keep the board as it is (only the Notion export state may move).
     const latest = asked.unchanged
       ? { ...ws, documentSync: asked.documentSync ?? ws.documentSync }
@@ -3744,12 +3975,16 @@ async function poll() {
       updateClocks();
       if ($('#export-status')) $('#export-status').innerHTML = exportStatus();
     } else if (latest.revision !== ws.revision || stateChanged || listChanged) {
-      if (editing) {
+      const visible = stateChanged || listChanged || screenShape(latest) !== screenShape(ws);
+      if (!visible) {
+        ws = latest;
+        if ($('#export-status')) $('#export-status').innerHTML = exportStatus();
+      } else if (editing) {
         pending = latest;
         showPending();
       } else {
         ws = latest;
-        render();
+        renderKeeping();
       }
     } else if (JSON.stringify(latest.documentSync) !== JSON.stringify(ws.documentSync)) {
       ws.documentSync = latest.documentSync;
@@ -3775,7 +4010,10 @@ window.addEventListener('beforeunload', () => {
   talk?.rec?.stop();
 });
 setInterval(updateClocks, 1000);
-setInterval(poll, 3000);
+setInterval(poll, POLL_MS);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void poll();
+});
 const started = performance.now();
 // #1 → #2/#3: the opening picture first; a saved login (24 hours) goes straight to the list.
 // On the guest address ('/j') the join card always shows — also in a browser that is logged

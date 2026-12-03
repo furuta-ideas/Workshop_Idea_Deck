@@ -5,6 +5,18 @@ import { randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash } from
 
 export const id = () => randomUUID();
 export const hash = (x) => createHash('sha256').update(x).digest('hex');
+// The hash of a stored picture. Every refresh of every participant needs it, and hashing
+// megabytes each time kept the single server process busy, so recent ones are remembered.
+const imageHashes = new Map();
+export function imageHash(base64) {
+  let value = imageHashes.get(base64);
+  if (!value) {
+    value = hash(base64);
+    imageHashes.set(base64, value);
+    if (imageHashes.size > 40) imageHashes.delete(imageHashes.keys().next().value);
+  }
+  return value;
+}
 export const normalizeEmail = (x) =>
   String(x || '')
     .trim()
@@ -135,7 +147,7 @@ export class Store {
     let teams;
     for (const [teamId, team] of Object.entries(body.teams)) {
       if (typeof team?.image?.base64 !== 'string') continue;
-      const key = hash(team.image.base64);
+      const key = imageHash(team.image.base64);
       if (!this.blobs.has(key)) {
         if (this.raw('kv', blobKey(key)) === undefined)
           this.write('kv', blobKey(key), JSON.stringify({ base64: team.image.base64 }));

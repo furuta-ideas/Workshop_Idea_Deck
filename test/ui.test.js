@@ -40,7 +40,7 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
     ...viewState,
   };
   window.setInterval = (fn, milliseconds) => {
-    if (milliseconds === 3000) state.poll = fn;
+    if (milliseconds === 5000) state.poll = fn;
     if (milliseconds === 1000) state.tick = fn;
     return 1;
   };

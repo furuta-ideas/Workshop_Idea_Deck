@@ -103,7 +103,8 @@ export class Auth {
       email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
       'メールアドレスを確認してください',
     );
-    rateLimit(this.store, `otp-ip:${ip}`, 20, 600000);
+    // A whole room logs in from one network address (each address is limited below).
+    rateLimit(this.store, `otp-ip:${ip}`, 200, 600000);
     rateLimit(this.store, `otp:${email}`, 4, 600000);
     const user = this.store.get('users', email);
     const invitation =

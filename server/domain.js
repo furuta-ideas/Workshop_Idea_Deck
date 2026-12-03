@@ -1,4 +1,4 @@
-import { id, hash, newWorkshop, newTeam, normalizeEmail, passwordHash } from './store.js';
+import { id, imageHash, newWorkshop, newTeam, normalizeEmail, passwordHash } from './store.js';
 import { parseOutline } from './outline.js';
 import { mapActions, captureMap, recordMapUndo, removeCards, undoMap } from './map-history.js';
 import {saveIdea,clearIdea,restoreIdea,markIdeaDraft,ideaById,patchDiscussion} from './ideas.js';
@@ -84,15 +84,19 @@ export const totals = (ws, phase) =>
 // ③ text size (percent of the base size); the admin picks it per workshop.
 export const textScales = [100, 115, 130, 150];
 export function view(ws, user) {
-  const result = structuredClone(ws);
-  delete result.members;
   // Keep the answer small: pictures go by address (/team-image), and the voice log is not
-  // repeated in every saved deck or past recording round.
-  for (const team of Object.values(result.teams || {})) {
-    if (team.image?.base64) {
+  // repeated in every saved deck or past recording round. The pictures are taken out before
+  // the copy: copying megabytes at every participant's refresh filled the server's memory.
+  const teams = Object.fromEntries(
+    Object.entries(ws.teams || {}).map(([key, team]) => {
+      if (!team.image?.base64) return [key, team];
       const { base64, ...rest } = team.image;
-      team.image = { ...rest, key: hash(base64).slice(0, 16) };
-    }
+      return [key, { ...team, image: { ...rest, key: imageHash(base64).slice(0, 16) } }];
+    }),
+  );
+  const result = structuredClone({ ...ws, teams });
+  delete result.members;
+  for (const team of Object.values(result.teams)) {
     if (team.discussion) delete team.discussion.rounds;
     for (const idea of team.ideas || [])
       if (idea.discussion) {
@@ -133,6 +137,22 @@ export function createWorkshop(store, user, body) {
   ws.endDate = validateDate(body.endDate || null);
   store.put('workshops', ws.id, ws);
   return ws;
+}
+// The ① voice log keeps growing while someone else is correcting it by hand. `base` is the
+// text that person started from: lines added to the record since then are kept.
+export function mergeLines(base, mine, current) {
+  if (typeof base !== 'string' || current === base) return mine;
+  const known = new Map();
+  for (const line of base.split('\n')) known.set(line, (known.get(line) || 0) + 1);
+  const typed = new Set(mine.split('\n'));
+  const added = current.split('\n').filter((line) => {
+    if (known.get(line)) {
+      known.set(line, known.get(line) - 1);
+      return false;
+    }
+    return !typed.has(line);
+  });
+  return [mine, ...added].filter(Boolean).join('\n');
 }
 export function mutate(store, user, wsId, body) {
   return store.tx(() => {
@@ -395,10 +415,17 @@ export function mutate(store, user, wsId, body) {
         points: 5000,
         keywords: 500,
       }))
-        if (p[key] !== undefined) d[key] = text(p[key], max);
+        if (p[key] !== undefined)
+          d[key] =
+            key === 'transcript' && p.transcriptBase !== undefined
+              ? [...mergeLines(p.transcriptBase, text(p[key], max), d[key])].slice(-max).join('')
+              : text(p[key], max);
       if (p.features !== undefined) {
         requireThat(Array.isArray(p.features) && p.features.length <= 3, '特長は３つまでです');
-        d.features = p.features.map((value) => {
+        d.features = p.features.map((value, i) => {
+          // Left as it was by this person: another member's newer line stays.
+          if (Array.isArray(p.featuresBase) && value === p.featuresBase[i])
+            return d.features?.[i] || '';
           const line = text(value, 200);
           requireThat(!/[\r\n]/.test(line), '特長は１行ずつ入力してください');
           return line;

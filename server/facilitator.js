@@ -483,7 +483,24 @@ export class Facilitator {
       access(this.store, latest, user, true);
       teamFor(latest, user, team.id);
       if (latest.revision !== ws.revision && !chat) return quiet('CONTEXT_CHANGED');
-      const groups = chat && latest.revision !== ws.revision ? [] : result.suggested_clusters || [];
+      // Other members and teams edit all the time, so the workshop's revision says nothing
+      // here: keep the grouping, leaving out topics that are gone from this team's board.
+      const alive = new Set(teamFor(latest, user, team.id).nodes.map((n) => n.id));
+      const groups =
+        chat && Array.isArray(result.suggested_clusters)
+          ? result.suggested_clusters
+              .map((g) =>
+                Array.isArray(g?.nodeIds)
+                  ? {
+                      ...g,
+                      nodeIds: g.nodeIds.filter(
+                        (x) => alive.has(x) || !team.nodes.some((n) => n.id === x),
+                      ),
+                    }
+                  : g,
+              )
+              .filter((g) => !Array.isArray(g?.nodeIds) || g.nodeIds.length)
+          : result.suggested_clusters || [];
       requireThat(Array.isArray(groups) && groups.length <= 8, '分類提案の形式が不正です', 502);
       const seen = new Set();
       for (const g of groups) {
@@ -511,6 +528,7 @@ export class Facilitator {
           teamId: team.id,
           revision: ws.revision,
           task: 'classify',
+          fromChat: chat,
           result: { groups },
           expires: now + 600000,
         });

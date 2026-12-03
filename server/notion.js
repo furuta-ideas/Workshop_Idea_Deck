@@ -42,6 +42,8 @@ export class Notion {
     this.transport = this.liveTransport ? fetch.bind(globalThis) : transport;
     this.running = null;
     this.provisions = new Map();
+    this.ensuring = new Map();
+    this.pushing = new Map();
     this.content = new NotionContent(this);
     this.lastRequestAt = 0;
   }
@@ -244,6 +246,8 @@ export class Notion {
       409,
     );
     const template = selectedTemplate || (await this.workshopTemplate());
+    ws = this.store.get('workshops', ws.id) || ws;
+    requireThat(!ws.createAttempt, 'Notionページを作成中です', 409);
     ws.createAttempt = true;
     this.store.put('workshops', ws.id, ws);
     const page = await this.call('pages', 'POST', {
@@ -251,6 +255,7 @@ export class Notion {
       properties: this.properties(ws),
       template: { type: 'template_id', template_id: template.id, timezone: 'Asia/Tokyo' },
     });
+    ws = this.store.get('workshops', ws.id) || ws;
     ws.notion = {
       pageId: page.id,
       baseEdited: page.last_edited_time,
@@ -501,12 +506,24 @@ export class Notion {
   }
   // The workshop's page in Notion, for the export. Made when the workshop has none yet, or
   // when the old one was removed in Notion.
-  async ensurePage(ws) {
+  // Several teams press 「Notionへエクスポート」 at the same moment: they share one check, so
+  // only one page is made. The workshop is read again after every wait, because the others
+  // keep editing while Notion answers.
+  ensurePage(ws) {
+    let work = this.ensuring.get(ws.id);
+    if (!work) {
+      work = this.makePage(ws.id).finally(() => this.ensuring.delete(ws.id));
+      this.ensuring.set(ws.id, work);
+    }
+    return work;
+  }
+  async makePage(wsId) {
     requireThat(this.enabled(), 'Notion連携が未設定です', 503);
+    const ws = this.store.get('workshops', wsId);
     if (ws.notion?.pageId) {
       try {
         const page = await this.call(`pages/${ws.notion.pageId}`);
-        if (!page.archived && !page.in_trash) return ws;
+        if (!page.archived && !page.in_trash) return this.store.get('workshops', wsId);
       } catch (e) {
         // Notion itself is in trouble: say so. A page that is gone (404) is made again.
         if (!e.notionStatus || e.notionStatus === 429 || e.notionStatus >= 500) throw e;
@@ -526,7 +543,15 @@ export class Notion {
     return latest;
   }
   // Add the members Notion's participants list does not have yet (QR code joiners).
-  async pushMembers(ws) {
+  // One run at a time per workshop, so nobody is added twice.
+  pushMembers(ws) {
+    const run = (this.pushing.get(ws.id) || Promise.resolve())
+      .catch(() => {})
+      .then(() => this.addMissingMembers(this.store.get('workshops', ws.id)));
+    this.pushing.set(ws.id, run);
+    return run;
+  }
+  async addMissingMembers(ws) {
     const source = await this.sourceFor(ws);
     const rows = await this.list(`data_sources/${source}/query`, 'POST');
     const listed = new Set(

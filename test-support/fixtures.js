@@ -1,5 +1,13 @@
 import { deflateSync, crc32 } from 'node:zlib';
-export function testPNG(w = 16, h = 9) {
+import { randomFillSync } from 'node:crypto';
+function pixels(w, h, noise) {
+  const data = Buffer.alloc((w * 3 + 1) * h);
+  if (noise)
+    for (let y = 0; y < h; y++) randomFillSync(data, y * (w * 3 + 1) + 1, w * 3);
+  return data;
+}
+// `noise`: random pixels, so the file is as large as a real generated picture.
+export function testPNG(w = 16, h = 9, noise = false) {
   const chunk = (type, data) => {
     const name = Buffer.from(type),
       length = Buffer.alloc(4),
@@ -16,7 +24,7 @@ export function testPNG(w = 16, h = 9) {
   return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', header),
-    chunk('IDAT', deflateSync(Buffer.alloc((w * 3 + 1) * h))),
+    chunk('IDAT', deflateSync(pixels(w, h, noise))),
     chunk('IEND', Buffer.alloc(0)),
   ]).toString('base64');
 }

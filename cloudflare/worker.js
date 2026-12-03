@@ -179,7 +179,15 @@ export class WorkshopState extends DurableObject {
     if (new URL(request.url).pathname !== '/api/health') this.lastActivityAt = Date.now();
     const response = await this.http.fetch(request, this.env, this.ctx);
     // Before operator bootstrap, health requests must not trigger a Notion import.
-    if (!this.env.MIGRATION_TOKEN) await this.nextAlarm();
+    // Refreshes (GET) arrive several times a second in a full room, and scheduling reads
+    // every workshop: after a GET it is checked at most every 15 seconds.
+    if (
+      !this.env.MIGRATION_TOKEN &&
+      (request.method !== 'GET' || Date.now() - (this.alarmCheckedAt || 0) > 15000)
+    ) {
+      this.alarmCheckedAt = Date.now();
+      await this.nextAlarm();
+    }
     return response;
   }
 }
@@ -199,7 +207,12 @@ export default {
         return new Response('Not found', { status: 404 });
       const response = await env.ASSETS.fetch(request);
       const headers = new Headers(response.headers);
-      headers.set('Cache-Control', 'no-store');
+      // Fonts and pictures are large and rarely change; a room on one Wi-Fi should not
+      // download them again at every reload.
+      headers.set(
+        'Cache-Control',
+        /\.(ttf|png)$/.test(path) ? 'public, max-age=86400' : 'no-store',
+      );
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('Referrer-Policy', 'no-referrer');
       headers.set('X-Frame-Options', 'DENY');
