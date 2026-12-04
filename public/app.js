@@ -29,26 +29,6 @@ function creditBar({ balance, total }) {
     Number.isFinite(total) && total >= balance ? ` / ${Math.round(total).toLocaleString('ja-JP')}` : ''
   } クレジット（${percent}%）</span><meter class="credit-meter" min="0" max="${max}" low="${max * 0.2}" high="${max * 0.5}" optimum="${max}" value="${balance}" aria-label="Gensparkの残りクレジット ${percent}%"></meter>`;
 }
-const taskNames = {
-  transcribe: '音声認識（1回・最大3分）',
-  pressRelease: '模擬プレスリリース',
-  image: '画像生成（企画提案シート）',
-  summarize: '議論を整理',
-  classify: 'グループ分け',
-  questions: '問いかけ',
-  keywords: 'キーワード',
-};
-function creditUsageTable() {
-  const usage = Object.entries(me.credit?.usage || {});
-  if (!usage.length)
-    return '<p class="muted">まだ記録がありません。AI処理を実行すると、処理の前後の残高の差から消費量を記録します（同時に別のAI処理が動いた回は記録しません）。</p>';
-  return `<table><thead><tr><th>処理</th><th>回数</th><th>平均</th><th>直近</th></tr></thead><tbody>${usage
-    .map(
-      ([task, u]) =>
-        `<tr><td>${esc(taskNames[task] || task)}</td><td>${u.count}</td><td>${(u.total / u.count).toLocaleString('ja-JP', { maximumFractionDigits: 1 })}</td><td>${Number(u.last).toLocaleString('ja-JP', { maximumFractionDigits: 1 })}</td></tr>`,
-    )
-    .join('')}</tbody></table><p class="muted">処理の前後の残高の差から求めた実測値です（単位：クレジット）。</p>`;
-}
 const buildLabel = () =>
   `<small class="build-info">ビルド ${esc(build.builtAt)}（日本時間）</small>`;
 const gearIcon = () =>
@@ -545,7 +525,7 @@ function render() {
           `<button data-team="${esc(t.id)}" title="${esc(t.name)}" class="${t.id === teamId ? 'active' : ''}"><span><i class="team-dot"></i>${esc(t.name)}</span></button>`,
       )
       .join('') || '<p class="muted">チーム設定をお待ちください</p>'
-  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>Notionへエクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>チームの設定をお待ちください</strong>管理者設定からグループを作成・割当できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
+  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>チームの設定をお待ちください</strong>管理者は設定画面の「チーム追加」で作成できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
   $('#toggle-sidebar').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
     sidebarCollapsed = !sidebarCollapsed;
@@ -637,8 +617,8 @@ function contentStatus() {
           : s.queued
             ? '● Notionへの書き出し待ち'
             : s.at
-              ? `● 最終記録 ${time(s.at)}（「Notionへエクスポート」を押すと、変わった部分だけを「ワークショップの記録」に上書きします）`
-              : '● 左下の「Notionへエクスポート」を押したときだけ、Notionの「ワークショップの記録」に書き出します';
+              ? `● 最終記録 ${time(s.at)}（「エクスポート」を押すと、変わった部分だけを「ワークショップの記録」に上書きします）`
+              : '● 左下の「エクスポート」を押したときだけ、Notionの「ワークショップの記録」に書き出します';
   return `<div class="content-status ${problem ? 'content-warning' : ''}" role="status"><span>${label} </span><a href="https://www.notion.so/${ws.notion.pageId.replaceAll('-', '')}" target="_blank" rel="noopener">記録を開く ↗</a>${problem ? '<button id="retry-content-sync">同期を再試行</button>' : ''}</div>`;
 }
 let mapActivityTimer,
@@ -981,7 +961,7 @@ function adviceKey() {
 }
 const characterNames = { kashi: 'かっしー', leafy: 'リーフィー' };
 const characterLabels = { kashi: 'かっしー（男の子）', leafy: 'リーフィー（女の子）' };
-// The one character shown for this workshop (set in 表示の設定).
+// The one character shown for this workshop (set in 設定の基本情報).
 const currentCharacter = () => (ws?.character === 'leafy' ? 'leafy' : 'kashi');
 function characterAvatar(character, state = 'idle', small = false) {
   const pose =
@@ -2507,7 +2487,7 @@ function bindStep() {
           if (generationBusy) return;
           if (!aiAvailable(b.dataset.ai))
             throw Error(
-              'AI接続が未設定です。管理者設定の「AI接続とモデル」でGenspark APIキー、または社内Genspark接続を設定してください。',
+              'AI接続が未設定です。管理者が設定画面の「Gensparkに再接続」から接続してください。',
             );
           generationBusy = true;
           b.disabled = true;
@@ -3555,52 +3535,55 @@ function newWorkshopDialog() {
     }
   });
 }
+// The facilitator document is a settings block followed by the prompt; only the prompt is edited.
+function splitFacilitator(markdown) {
+  const m = /^([\s\S]*?```facilitator-config[\s\S]*?```)([\s\S]*)$/.exec(markdown);
+  return m ? { head: m[1], prompt: m[2].trim() } : { head: '', prompt: markdown };
+}
+const saveBar = (position) =>
+  `<div class="settings-savebar"><span class="settings-save-status" role="status"></span><button id="save-settings-${position}" form="settings-form" class="primary">保存</button></div>`;
+// Shown only when AI cannot be used: no connection yet, or Genspark refused the key.
+function aiReconnect() {
+  const ready = me.ai.approved.some((p) => p.id === me.ai.provider && p.ready),
+    refused = /（401）/.test(me.ai.lastError?.message || '');
+  if (ready && !refused) return '';
+  return `<section class="genspark-browser-login"><h3>Gensparkに再接続</h3><p class="warning">${refused ? 'Gensparkの接続が無効になっています。' : 'Gensparkに接続していないため、AI機能を使えません。'}</p><button type="button" id="genspark-browser-login" class="primary">Gensparkにブラウザーで接続</button><div id="genspark-login-status" role="status"></div></section>`;
+}
 async function settings() {
   me = await api('/api/me');
   const facilitator = await api('/api/facilitator');
   const teams = Object.values(ws?.teams || {}),
     connection = me.notion;
+  const document_ = splitFacilitator(facilitator.markdown);
+  const minutes = ws ? Math.round((ws.durations.cards / 60) * 100) / 100 : 0;
+  const number = (id, label, value, attributes) =>
+    `<div><label for="${id}">${label}</label><input id="${id}" type="number" ${attributes} value="${value}" required${disabled(writable())}></div>`;
+  const option = (value, label, selectedValue) =>
+    `<option value="${value}"${value === selectedValue ? ' selected' : ''}>${label}</option>`;
+  const prompt = (id, label, value, max) =>
+    `<label for="${id}">${label}</label><textarea id="${id}" class="generation-prompt" maxlength="${max}">${esc(value)}</textarea>`;
+  const basics = ws
+    ? `<section id="basic-settings"><h3>基本情報</h3>
+      <div class="grid"><div><label for="meta-name">名前</label><input id="meta-name" value="${esc(ws.name)}" required maxlength="200"></div><div><label for="meta-status">ステータス</label><select id="meta-status">${['未着手', '進行中', '完了（変更不可）', '破棄（閲覧不可）'].map((s) => option(s, s, ws.status)).join('')}</select></div><div><label for="meta-theme">テーマ</label><textarea id="meta-theme" maxlength="500" rows="2">${esc(ws.theme)}</textarea></div><div><label for="meta-end">終了日（日本時間・当日まで有効）</label><input type="date" id="meta-end" value="${esc(ws.endDate?.slice(0, 10) || '')}"></div></div>
+      <div class="grid three">${number('budget-cards', 'カード投票（1人の票数）', ws.budgets.cards, 'min="1" max="100"')}${number('budget-ideas', 'アイデア投票（1人の票数）', ws.budgets.ideas, 'min="1" max="100"')}${number('vote-minutes', '投票時間（分）', minutes, 'min="0.17" max="60" step="any"')}</div>
+      <div class="grid"><div><label for="text-scale">文字サイズ（①・④の記録と企画欄）</label><select id="text-scale"${disabled(writable())}>${[
+        [100, '標準'],
+        [115, '大きい（既定）'],
+        [130, 'さらに大きい'],
+        [150, '特大'],
+      ]
+        .map(([v, l]) => option(v, `${l}（${v}%）`, ws.textScale || 115))
+        .join('')}</select></div><div><label for="ai-character">AIアドバイスのキャラクター</label><select id="ai-character"${disabled(writable())}>${Object.entries(characterLabels).map(([v, l]) => option(v, l, currentCharacter())).join('')}</select></div></div>
+      <label for="team-name">チーム（現在：${teams.map((t) => esc(t.name)).join('、')}）</label><div class="row team-add"><input id="team-name" placeholder="新しいチーム名" maxlength="80"${disabled(writable())}><button type="button" id="add-team"${disabled(writable())}>チーム追加</button></div>
+      <p class="muted">完了は閲覧のみ、破棄は参加者の閲覧を停止します。投票時間の変更は次の「開始 / 再開」から反映します。 <button type="button" id="delete-workshop" class="text-button danger">このワークショップを削除する</button></p></section>`
+    : '';
+  const prompts = `<section id="prompt-settings"><h3>AIへの指示（プロンプト）</h3>${prompt('facilitator-prompt', 'AIファシリテータ用プロンプト', document_.prompt, 100000)}${prompt('ai-press-prompt', '模擬プレスリリース用プロンプト', me.ai.pressReleasePrompt || '', 6000)}${prompt('ai-prompt', 'ペーパープロト用プロンプト', me.ai.imagePrompt || '', 6000)}${prompt('ai-graphic-prompt', '会議グラレコ用プロンプト', me.ai.graphicPrompt || '', 6000)}</section>`;
   openDialog(
-    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${
-      ws
-        ? `<section><h3>基本情報・進行状態</h3><form id="meta-form"><div class="grid"><div><label for="meta-name">名前</label><input id="meta-name" value="${esc(ws.name)}" required maxlength="200"><label for="meta-theme">テーマ</label><textarea id="meta-theme" maxlength="500">${esc(ws.theme)}</textarea></div><div><label for="meta-status">ステータス</label><select id="meta-status">${['未着手', '進行中', '完了（変更不可）', '破棄（閲覧不可）'].map((s) => `<option${s === ws.status ? ' selected' : ''}>${s}</option>`).join('')}</select><label for="meta-end">終了日（日本時間・当日まで有効）</label><input type="date" id="meta-end" value="${esc(ws.endDate?.slice(0, 10) || '')}"></div></div><div class="row section-actions"><button class="primary"${disabled(!ws.notion?.conflict)}>基本情報を保存</button><button type="button" id="delete-workshop" class="text-button danger">削除する</button></div></form><p class="muted">完了は閲覧のみ、破棄は参加者の閲覧を停止します。期限超過時は自動的に破棄されます。</p></section><section><h3>投票の設定</h3><form id="vote-settings"><div class="grid">${['cards', 'ideas'].map((p, i) => `<div><label for="budget-${p}">${i === 0 ? '② カード投票' : '⑤ アイディア投票'}：1人あたりの票数</label><input id="budget-${p}" type="number" min="1" max="100" value="${ws.budgets[p]}" required><label for="duration-${p}">投票時間（秒）</label><input id="duration-${p}" type="number" min="10" max="3600" value="${ws.durations[p]}" required></div>`).join('')}</div><p class="muted">時間の変更は次の「開始 / 再開」から反映されます。投票の取消も受付時間中に操作できます。</p><button class="primary"${disabled(writable())}>投票設定を保存</button></form></section><section><h3>表示の設定</h3><form id="display-settings" class="row"><label for="text-scale">①・④ ディスカッションの記録・アイデアの輪郭・３つの特長の文字サイズ</label><select id="text-scale">${[
-          [100, '標準'],
-          [115, '大きい（既定）'],
-          [130, 'さらに大きい'],
-          [150, '特大'],
-        ]
-          .map(([v, l]) => `<option value="${v}"${v === (ws.textScale || 115) ? ' selected' : ''}>${l}（${v}%）</option>`)
-          .join('')}</select><label for="ai-character">AIアドバイスのキャラクター</label><select id="ai-character">${Object.entries(characterLabels).map(([v, l]) => `<option value="${v}"${v === currentCharacter() ? ' selected' : ''}>${l}</option>`).join('')}</select><button class="primary">表示設定を保存</button></form><p class="muted">参加者全員の画面に反映されます。</p></section><section><h3>チームと参加者</h3><form id="team-form" class="row"><input id="team-name" placeholder="新しいチーム名" required maxlength="80"><button${disabled(writable())}>チーム追加</button></form><form id="member-form"><div class="grid"><div><label for="member-email">登録メールアドレス</label><input id="member-email" type="email" required maxlength="254"></div><div><label for="member-role">権限</label><select id="member-role"><option>編集者</option><option>閲覧者</option><option>管理者</option></select></div><div><label for="member-password">初期パスワード（ローカル管理時のみ・任意）</label><input id="member-password" type="password" autocomplete="new-password" minlength="12" maxlength="200"${disabled(!ws.notion)}></div></div><button class="primary section-actions"${disabled(!ws.deleted)}>参加者を登録 / 更新</button></form><table><thead><tr><th>メールアドレス</th><th>権限</th><th></th></tr></thead><tbody>${Object.entries(
-            ws.members || {},
-          )
-            .map(
-              ([email, m]) =>
-                `<tr><td>${esc(email)}</td><td>${esc(m.role)}</td><td><button data-edit-member="${esc(email)}" class="text-button">編集</button></td></tr>`,
-            )
-            .join(
-              '',
-            )}</tbody></table><div class="join-settings"><h3>ゲストの参加</h3><p class="muted">ゲストは下のログイン画面で、メールアドレスとワークショップの番号（6桁）を入力し、メールに届く2桁の認証コードで参加します。参加したワークショップだけを開けます。番号と投影用の画面は、左のメニューの「参加方法を表示」で出せます。</p><label for="join-page">ゲスト用ログイン画面のアドレス（短縮URLの元にしてください）</label><input id="join-page" readonly value="${esc(me.join?.page || location.origin + '/j')}"><form id="join-url-form"><label for="join-url">短縮URL（「参加方法を表示」の①に表示します。空欄なら${me.join?.standard ? esc(me.join.standard) : '上のアドレス'}を表示）</label><div class="row"><input id="join-url" type="url" maxlength="200" placeholder="https://x.gd/xxxxx" value="${esc(me.join?.url || '')}"><button>保存</button></div></form></div></section>`
-        : ''
-    }<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section><section><h3>AIファシリテータの動作（Markdown）</h3><p class="muted">このmdをAIの指示として読み込みます。AI未接続時は先頭設定の基本ガイドを使います。JSON設定ブロックを保持してください。</p><form id="facilitator-form"><label for="facilitator-md">ファシリテータ用md</label><textarea id="facilitator-md" class="markdown-editor" spellcheck="false" maxlength="120000">${esc(facilitator.markdown)}</textarea><div class="row"><button class="primary">mdを保存</button><a href="/api/facilitator/export">mdをダウンロード ↓</a></div><p id="facilitator-save-status" role="status"></p></form></section><section><h3>Gensparkのクレジット消費（実測）</h3><p>${creditLabel() || 'Genspark未接続'}</p>${creditUsageTable()}</section><section><h3>AI接続とモデル</h3><p class="muted">AIはすべてGenspark経由で実行します。画像モデルは下の「画像モデル」で選べます（現在：${esc(me.ai.imageModel || 'gpt-image-2')}）。</p><div class="genspark-test"><button type="button" id="genspark-diagnose"${disabled(me.ai.approved.some((p) => p.id === 'genspark-gsk' && p.ready))}>Genspark接続テスト</button><div id="genspark-diagnose-status" role="status">${me.ai.lastError ? `<p class="warning">最後のAIエラー（${esc(new Date(me.ai.lastError.at).toLocaleString('ja-JP'))}）：${esc(me.ai.lastError.message)}</p>` : ''}</div></div><div class="genspark-browser-login"><button id="genspark-browser-login" class="primary">Gensparkにブラウザーで接続</button><p>① 接続ボタンを押す → ② Gensparkで会社のアカウントにログインして許可 → ③ この画面に戻り「接続済み」を確認。</p><div id="genspark-login-status" role="status"></div></div><details><summary>APIキーを手動で登録する場合</summary><form id="genspark-connect"><label for="genspark-api-key">Genspark GSK APIキー（秘密設定）</label><input id="genspark-api-key" type="password" autocomplete="new-password" placeholder="gsk_… または gsk-…" maxlength="1000" required><button class="primary">Gensparkに接続</button><p class="muted">サーバーにのみ保存します。登録後はキーを表示しません。</p></form></details><form id="ai-settings"><label for="ai-provider">使用サービス</label><select id="ai-provider"><option value="genspark-enterprise">Genspark Enterprise（既定）</option>${me.ai.approved
-      .filter((p) => p.id !== 'genspark-enterprise')
-      .map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`)
-      .join(
-        '',
-      )}</select><label for="ai-chat-model">AIチャットのモデル（空欄＝軽くて速いモデルを自動で選択）</label><input id="ai-chat-model" value="${esc(me.ai.chatModel || '')}" maxlength="100" placeholder="未指定（自動）"><label for="ai-model">文章モデル（空欄＝無料・低コストのモデルを自動で選択）</label><input id="ai-model" value="${esc(me.ai.model)}" maxlength="100" placeholder="未指定"><label for="ai-image-model">画像モデル（企画提案シート）</label><div class="row"><input id="ai-image-model" value="${esc(me.ai.imageModel || 'gpt-image-2')}" maxlength="100" placeholder="gpt-image-2" list="ai-image-model-list"><datalist id="ai-image-model-list"></datalist><button type="button" id="check-image-models">Gensparkで使えるか確認</button></div><p id="image-model-status" class="muted" role="status"></p><label for="ai-press-prompt">模擬プレスリリース作成用プロンプト</label><textarea id="ai-press-prompt" class="generation-prompt" maxlength="6000">${esc(me.ai.pressReleasePrompt || '')}</textarea><label for="ai-prompt">ペーパープロト作成用プロンプト（④の「ペーパープロトの作成」・Genspark / ${esc(me.ai.imageModel || 'gpt-image-2.5')}）</label><textarea id="ai-prompt" class="generation-prompt" maxlength="6000">${esc(me.ai.imagePrompt)}</textarea><label for="ai-graphic-prompt">会議グラレコ作成用プロンプト（①②の「グラレコを作成」・Genspark / ${esc(me.ai.imageModel || 'gpt-image-2.5')}）</label><textarea id="ai-graphic-prompt" class="generation-prompt" maxlength="6000">${esc(me.ai.graphicPrompt || '')}</textarea><p class="muted">どちらの画像も、上の「画像モデル」で指定したモデルで作ります（プロンプト内のモデル名ではなく、この設定が使われます）。グラレコには「タイトル（月/日 ワークショップ名）・テーマ・マインドマップ・音声ログ」を、ペーパープロトには「選択したカード・企画内容・音声ログ」を材料として渡します。</p><p class="muted">質問・分類・文字起こし・文章生成・画像生成はGensparkのみを使用します。文章モデルを空欄にするとGensparkの契約既定モデルを使います。</p><button class="primary">AI設定を保存</button></form></section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}</div>`,
+    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${saveBar('top')}<form id="settings-form" novalidate>${basics}${prompts}</form>${aiReconnect()}<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}${saveBar('bottom')}</div>`,
   );
   bindContentStatus();
+  bindSettingsSave(facilitator, document_);
   if (ws) {
-    $('#meta-form').onsubmit = guarded(async (e) => {
-      e.preventDefault();
-      ws = await api(`/api/workshops/${ws.id}/meta`, {
-        revision: (await api(`/api/workshops/${ws.id}`)).revision,
-        name: $('#meta-name').value,
-        theme: $('#meta-theme').value,
-        status: $('#meta-status').value,
-        endDate: $('#meta-end').value || null,
-      });
-      await refreshSettings('基本情報を保存しました');
-    });
     $('#delete-workshop').onclick = guarded(async () => {
       if (!confirm('このWSを削除し、参加者の閲覧を停止しますか？管理者の記録は残ります。')) return;
       ws = await api(`/api/workshops/${ws.id}/meta`, {
@@ -3611,56 +3594,24 @@ async function settings() {
       workshops = await api('/api/workshops');
       render();
     });
-    $('#vote-settings').onsubmit = guarded(async (e) => {
-      e.preventDefault();
-      await action('settings', {
-        budgets: Object.fromEntries(
-          ['cards', 'ideas'].map((p) => [p, Number($('#budget-' + p).value)]),
-        ),
-        durations: Object.fromEntries(
-          ['cards', 'ideas'].map((p) => [p, Number($('#duration-' + p).value)]),
-        ),
-      });
-      await settings();
-      toast('投票設定を保存しました');
+    // Only the team list is redrawn, so that unsaved entries above are not lost.
+    const addTeam = guarded(async () => {
+      const input = $('#team-name'),
+        name = input.value.trim();
+      if (!name) return;
+      await action('addTeam', { name });
+      input.value = '';
+      $('label[for="team-name"]').textContent =
+        `チーム（現在：${Object.values(ws.teams).map((t) => t.name).join('、')}）`;
+      settingsStatus(`「${name}」を追加しました`);
+      render();
     });
-    $('#display-settings').onsubmit = guarded(async (e) => {
+    $('#add-team').onclick = addTeam;
+    $('#team-name').onkeydown = (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
       e.preventDefault();
-      await action('settings', { textScale: Number($('#text-scale').value), character: $('#ai-character').value });
-      await settings();
-      toast('表示設定を保存しました');
-    });
-    if ($('#join-url-form'))
-      $('#join-url-form').onsubmit = guarded(async (e) => {
-        e.preventDefault();
-        const saved = await api('/api/join-url', { url: $('#join-url').value });
-        me.join = { ...me.join, url: saved.url };
-        toast(saved.url ? '短縮URLを保存しました。「参加方法を表示」に表示されます' : '短縮URLを消しました');
-      });
-    $('#team-form').onsubmit = guarded(async (e) => {
-      e.preventDefault();
-      await action('addTeam', { name: $('#team-name').value });
-      await settings();
-    });
-    $('#member-form').onsubmit = guarded(async (e) => {
-      e.preventDefault();
-      ws = await api(`/api/workshops/${ws.id}/members`, {
-        email: $('#member-email').value,
-        role: $('#member-role').value,
-        password: $('#member-password').value,
-      });
-      await refreshSettings('参加者を更新しました');
-    });
-    $$('[data-edit-member]').forEach(
-      (b) =>
-        (b.onclick = () => {
-          const email = b.dataset.editMember,
-            m = ws.members[email];
-          $('#member-email').value = email;
-          $('#member-role').value = m.role;
-          $('#member-email').focus();
-        }),
-    );
+      addTeam(e);
+    };
     if ($('#notion-publish'))
       $('#notion-publish').onclick = guarded(async () => {
         ws = await api(`/api/workshops/${ws.id}/publish`, {});
@@ -3684,17 +3635,89 @@ async function settings() {
     if (ws) ws = await api(`/api/workshops/${ws.id}`);
     await refreshSettings('Notionと同期しました');
   });
-  $('#facilitator-form').onsubmit = guarded(async (e) => {
-    e.preventDefault();
-    const saved = await api('/api/facilitator', {
-      markdown: $('#facilitator-md').value,
-      version: facilitator.version,
-    });
-    Object.assign(facilitator, saved);
-    me.facilitator = saved;
-    $('#facilitator-save-status').textContent = 'mdを保存しました。次の助言から反映します。';
+  if ($('#genspark-browser-login')) bindGensparkLogin();
+}
+// Messages inside the dialog: a toast would be hidden behind it.
+function settingsStatus(message, error = false) {
+  $$('.settings-save-status').forEach((el) => {
+    el.textContent = message;
+    el.classList.toggle('error', error);
   });
-  $('#ai-provider').value = me.ai.provider;
+}
+// One 「保存」 for the whole screen; only what was changed is sent.
+function bindSettingsSave(facilitator, document_) {
+  const form = $('#settings-form');
+  const initial = new Map($$('input,select,textarea', form).map((el) => [el.id, el.value]));
+  const changed = (...ids) => ids.some((id) => $('#' + id) && $('#' + id).value !== initial.get(id));
+  let saving = false;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const invalid = $$('input:not([disabled]),textarea', form).find(
+      (el) => el.id !== 'team-name' && !el.checkValidity(),
+    );
+    if (invalid) {
+      invalid.reportValidity();
+      invalid.focus();
+      return settingsStatus('入力内容を確認してください', true);
+    }
+    if (!$('#facilitator-prompt').value.trim())
+      return settingsStatus('AIファシリテータ用プロンプトを入力してください', true);
+    saving = true;
+    settingsStatus('保存しています…');
+    try {
+      if (ws) {
+        // Votes and display first: 「完了」 below would refuse them afterwards.
+        const values = {};
+        const budgets = Object.fromEntries(
+          ['cards', 'ideas']
+            .filter((p) => changed('budget-' + p))
+            .map((p) => [p, Number($('#budget-' + p).value)]),
+        );
+        if (Object.keys(budgets).length) values.budgets = budgets;
+        if (changed('vote-minutes')) {
+          const seconds = Math.round(Number($('#vote-minutes').value) * 60);
+          values.durations = { cards: seconds, ideas: seconds };
+        }
+        if (changed('text-scale')) values.textScale = Number($('#text-scale').value);
+        if (changed('ai-character')) values.character = $('#ai-character').value;
+        if (Object.keys(values).length) await action('settings', values);
+        if (changed('meta-name', 'meta-theme', 'meta-status', 'meta-end'))
+          ws = await api(`/api/workshops/${ws.id}/meta`, {
+            revision: (await api(`/api/workshops/${ws.id}`)).revision,
+            name: $('#meta-name').value,
+            theme: $('#meta-theme').value,
+            status: $('#meta-status').value,
+            endDate: $('#meta-end').value || null,
+          });
+      }
+      if (changed('facilitator-prompt')) {
+        const saved = await api('/api/facilitator', {
+          markdown: `${document_.head}\n\n${$('#facilitator-prompt').value.trim()}\n`.trimStart(),
+          version: facilitator.version,
+        });
+        Object.assign(facilitator, saved);
+        me.facilitator = saved;
+      }
+      if (changed('ai-press-prompt', 'ai-prompt', 'ai-graphic-prompt'))
+        me.ai = await api('/api/ai/settings', {
+          provider: me.ai.provider,
+          model: me.ai.model,
+          imagePrompt: $('#ai-prompt').value,
+          graphicPrompt: $('#ai-graphic-prompt').value,
+          pressReleasePrompt: $('#ai-press-prompt').value,
+        });
+      await refreshSettings('設定を保存しました');
+      settingsStatus('保存しました');
+    } catch (error) {
+      settingsStatus(error.message, true);
+      toast(error.message, true);
+    } finally {
+      saving = false;
+    }
+  };
+}
+function bindGensparkLogin() {
   $('#genspark-browser-login').onclick = guarded(async () => {
     const button = $('#genspark-browser-login'),
       status = $('#genspark-login-status');
@@ -3734,65 +3757,6 @@ async function settings() {
       button.disabled = false;
       throw error;
     }
-  });
-  $('#genspark-connect').onsubmit = guarded(async (e) => {
-    e.preventDefault();
-    const input = $('#genspark-api-key'),
-      button = $('#genspark-connect button');
-    button.disabled = true;
-    try {
-      me.ai = await api('/api/ai/connect', { apiKey: input.value.trim() });
-      input.value = '';
-      modal.close();
-      await settings();
-      toast('Gensparkに接続しました');
-    } finally {
-      input.value = '';
-      if (button.isConnected) button.disabled = false;
-    }
-  });
-  $('#genspark-diagnose').onclick = guarded(async () => {
-    const out = $('#genspark-diagnose-status');
-    out.textContent = 'Gensparkに順番に接続しています…';
-    try {
-      const r = await api('/api/ai/diagnose', {});
-      out.innerHTML = `<p class="${r.ok ? 'muted' : 'warning'}">${r.ok ? '接続できています。' : '接続に問題があります。'}（キー形式 ${esc(r.keyType)} / 使用サービス ${esc(r.provider)}${r.toolCount !== null ? ' / ツール ' + r.toolCount + '件' : ''}）</p><ul class="diagnose-steps">${r.steps.map((s) => `<li>${s.ok ? '✓' : '✗'} ${esc(s.name)}：${s.status || '通信失敗'}${s.detail ? ' — ' + esc(s.detail) : ''}（${s.ms}ms）</li>`).join('')}</ul>`;
-    } catch (e) {
-      out.textContent = e.message;
-    }
-  });
-  $('#check-image-models').onclick = guarded(async () => {
-    const status = $('#image-model-status'),
-      wanted = $('#ai-image-model').value.trim();
-    status.textContent = 'Gensparkに問い合わせています…';
-    try {
-      const r = await api('/api/ai/image-models');
-      $('#ai-image-model-list').innerHTML = r.available
-        .map((m) => `<option value="${esc(m)}"></option>`)
-        .join('');
-      const gpt = r.available.filter((m) => m.includes('gpt-image'));
-      status.textContent = !r.available.length
-        ? 'Gensparkからモデル一覧を取得できませんでした。保存したモデルでそのまま生成を試します。'
-        : r.available.includes(wanted)
-          ? `「${wanted}」はGensparkで使えます。`
-          : `「${wanted}」は現在Gensparkで使えません。使えるGPT画像モデル：${gpt.join('、') || 'なし'}（ほか${r.available.length - gpt.length}件）`;
-    } catch (e) {
-      status.textContent = e.message;
-    }
-  });
-  $('#ai-settings').onsubmit = guarded(async (e) => {
-    e.preventDefault();
-    me.ai = await api('/api/ai/settings', {
-      provider: $('#ai-provider').value,
-      model: $('#ai-model').value,
-      chatModel: $('#ai-chat-model').value.trim(),
-      imageModel: $('#ai-image-model').value.trim(),
-      imagePrompt: $('#ai-prompt').value,
-      graphicPrompt: $('#ai-graphic-prompt').value,
-      pressReleasePrompt: $('#ai-press-prompt').value,
-    });
-    toast('AI設定を保存しました');
-    render();
   });
 }
 async function refreshSettings(message) {

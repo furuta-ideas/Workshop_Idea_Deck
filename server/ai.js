@@ -193,6 +193,8 @@ export class AI {
     await this.genspark.verify(key);
     this.store.put('kv', 'genspark-credential', { key });
     this.store.put('kv', 'ai', { ...this.settings(), provider: 'genspark-gsk' });
+    // A new key: an earlier refusal no longer applies.
+    this.store.put('kv', 'ai-last-error', null);
     return this.publicSettings();
   }
   async beginLogin(actor) {

@@ -22,6 +22,8 @@ function setup(t) {
   ws.teams[other.id] = other;
   ws.members[editor.email] = { role: '編集者', teamId: team.id };
   ws.members[viewer.email] = { role: '閲覧者', teamId: team.id };
+  // These checks are about the limit; a new workshop allows 100.
+  ws.budgets = { cards: 10, ideas: 10 };
   for (let i = 0; i < 7; i++)
     team.nodes.push({ id: id(), text: `気づき${i}`, parent: null, group: i % 4 });
   store.put('workshops', ws.id, ws);

@@ -901,22 +901,40 @@ test('DOM: 閲覧者に設定歯車を表示せず、編集や音声認識も無
     [],
   );
 });
-test('DOM: 管理者設定の各フォームとQR・AI未設定状態', async (t) => {
+test('DOM: 設定画面は1つの保存ボタンを上下に持ち、不要な欄を出さない', async (t) => {
   const f = await setup(t);
   click(f, '#settings');
   await settle();
   for (const selector of [
-    '#meta-form',
-    '#vote-settings',
-    '#team-form',
-    '#member-form',
-    '#ai-settings',
-    '#join-url-form',
-    '#join-page',
+    '#save-settings-top',
+    '#save-settings-bottom',
+    '#budget-cards',
+    '#budget-ideas',
+    '#vote-minutes',
+    '#text-scale',
+    '#ai-character',
+    '#add-team',
+    '#facilitator-prompt',
+    '#ai-press-prompt',
+    '#ai-prompt',
+    '#ai-graphic-prompt',
+    // Not connected here, so the way to connect is shown.
+    '#genspark-browser-login',
   ])
     assert.ok(f.doc.querySelector(selector), selector);
+  for (const selector of [
+    '#member-form',
+    '#join-url-form',
+    '#join-page',
+    '#ai-model',
+    '#ai-image-model',
+    '#genspark-api-key',
+    '#genspark-diagnose',
+    '#facilitator-md',
+  ])
+    assert.equal(f.doc.querySelector(selector), null, selector);
   assert.ok(f.doc.querySelector('#notion-sync').disabled);
-  assert.equal(f.doc.querySelector('#ai-model').value, '');
+  assert.ok(!f.doc.querySelector('#facilitator-prompt').value.includes('facilitator-config'));
   assert.equal(f.doc.querySelector('#ai-prompt').value, '');
   assert.deepEqual(
     f.errors.map((e) => e.message),
@@ -1745,7 +1763,7 @@ test('DOM: 管理者は投影用の参加画面（短いアドレスと6桁の�
   await settle();
   assert.equal(f.doc.querySelector('#modal').classList.contains('qr-modal'), false);
   assert.equal(f.doc.querySelector('#member-team'), null);
-  assert.ok(f.doc.querySelector('#member-role'));
+  assert.equal(f.doc.querySelector('#member-role'), null);
   const viewer = await setup(t, '閲覧者');
   assert.equal(viewer.doc.querySelector('#show-qr'), null);
 });
@@ -2146,4 +2164,27 @@ test('DOM: タッチ用の「並列」「子」ボタンでEnter／Insertと同�
   );
   const viewer = await setup(t, '閲覧者');
   assert.equal(viewer.doc.querySelector('.map-add'), null);
+});
+
+test('DOM: 設定の1つの保存で、変えた項目だけを票数・投票時間・基本情報・プロンプトに反映する', async (t) => {
+  const f = await setup(t);
+  click(f, '#settings');
+  await settle();
+  const set = (selector, value) => (f.doc.querySelector(selector).value = value);
+  set('#budget-cards', '50');
+  set('#vote-minutes', '7');
+  set('#meta-name', '新しい名前');
+  set('#ai-prompt', '新しいプロンプト');
+  const before = f.calls.length;
+  click(f, '#save-settings-bottom');
+  await settle();
+  const sent = f.calls.slice(before).filter((c) => c.body);
+  const settingsCall = sent.find((c) => c.body.action === 'settings');
+  assert.equal(settingsCall.body.payload.budgets.cards, 50);
+  assert.equal(settingsCall.body.payload.budgets.ideas, undefined);
+  assert.equal(settingsCall.body.payload.durations.cards, 420);
+  assert.equal(settingsCall.body.payload.durations.ideas, 420);
+  assert.equal(sent.find((c) => c.path.endsWith('/meta')).body.name, '新しい名前');
+  assert.equal(sent.find((c) => c.path === '/api/ai/settings').body.imagePrompt, '新しいプロンプト');
+  assert.equal(sent.some((c) => c.path === '/api/facilitator'), false);
 });

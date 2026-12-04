@@ -233,18 +233,36 @@ export function parseFacilitator(markdown) {
   }
   return policy;
 }
+const configBlock = /^[\s\S]*?```facilitator-config[\s\S]*?```/;
+// v0.38: the long behaviour specification that was the first prompt is replaced once by the
+// short prompt. The settings block (guide messages and timings) stays as saved.
+export function shortenFacilitator(saved, fresh) {
+  const head = configBlock.exec(saved)?.[0],
+    freshHead = configBlock.exec(fresh)?.[0];
+  if (!head || !freshHead || !saved.includes('# AIファシリテーター 挙動設計仕様書')) return null;
+  return head + fresh.slice(fresh.indexOf(freshHead) + freshHead.length);
+}
 export class Facilitator {
   constructor(store, config, ai) {
     this.store = store;
     this.ai = ai;
     if (config.facilitatorDocument !== undefined) {
-      if (!store.get('kv', 'facilitator-document'))
-        store.put('kv', 'facilitator-document', { markdown: config.facilitatorDocument });
+      const saved = store.get('kv', 'facilitator-document'),
+        short = saved && shortenFacilitator(saved.markdown, config.facilitatorDocument);
+      if (short) store.put('kv', 'facilitator-document-backup', saved);
+      if (!saved || short)
+        store.put('kv', 'facilitator-document', { markdown: short || config.facilitatorDocument });
       return;
     }
     this.file = join(config.dataDir, 'ai-facilitator.md');
     this.defaultFile = fileURLToPath(new URL('../config/ai-facilitator.md', import.meta.url));
     if (!existsSync(this.file)) writeFileSync(this.file, readFileSync(this.defaultFile));
+    const saved = readFileSync(this.file, 'utf8'),
+      short = shortenFacilitator(saved, readFileSync(this.defaultFile, 'utf8'));
+    if (short) {
+      writeFileSync(this.file + '.bak', saved);
+      writeFileSync(this.file, short);
+    }
   }
   document() {
     if (!this.file) return this.store.get('kv', 'facilitator-document').markdown;

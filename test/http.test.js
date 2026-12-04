@@ -420,6 +420,9 @@ test('HTTP: 管理API・同時投票30件・上限10票・既存セッション�
     );
   };
   await act('node', { teamId, text: '同じ案' });
+  assert.deepEqual(created.body.budgets, { cards: 100, ideas: 100 });
+  assert.deepEqual(created.body.durations, { cards: 300, ideas: 300 });
+  assert.equal((await act('settings', { budgets: { cards: 10 } })).status, 200);
   await act('timer', { phase: 'cards' });
   const target = (await f.req(`/api/workshops/${wsId}`, undefined, editor)).body.teams[teamId]
     .nodes[0].id;

@@ -1086,6 +1086,37 @@ a {
 .settings .section-actions {
   margin-top: 15px;
 }
+.settings .grid.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+.settings-savebar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0;
+}
+.settings-savebar button {
+  min-width: 160px;
+}
+.settings-save-status {
+  font-size: 12px;
+}
+.settings .team-add input {
+  flex: 1;
+}
+.settings .generation-prompt {
+  width: 100%;
+  box-sizing: border-box;
+}
+#facilitator-prompt {
+  min-height: 320px;
+}
+@media (max-width: 650px) {
+  .settings .grid.three {
+    grid-template-columns: 1fr;
+  }
+}
 .meta-badges {
   margin-bottom: 15px;
 }
@@ -3765,24 +3796,9 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
     padding: 20px 18px;
   }
 }
-/* ④ on one screen: a low deck, and labels beside their fields. */
+/* ④: labels beside their fields. The deck is the same size as in ③. */
 .workshop-list {
   background: #fbfaf6;
-}
-.press-deck .casino-deck > .panel-title {
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-.press-deck .casino-deck .deck {
-  padding: 10px 16px 12px;
-}
-.press-deck .casino-deck .slot {
-  height: 112px;
-  min-height: 0;
-}
-.press-deck .casino-deck .deck-card p {
-  font-size: 12px;
-  line-height: 1.45;
 }
 .press-sheet .outline-field {
   display: grid;
@@ -3807,9 +3823,6 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
 .press-sheet .discussion-heading h3 {
   margin: 0;
 }
-.press-deck .casino-deck .slot {
-  height: 94px;
-}
 .press-sheet .outline-row:not(.features .outline-row) {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
 }
@@ -3817,9 +3830,6 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
   .press-sheet .outline-row:not(.features .outline-row) {
     grid-template-columns: 1fr;
   }
-}
-.press-deck .casino-deck .deck {
-  min-height: 0;
 }
 
 /* ---- v0.19: AI chat pane, QR join screen ---------------------------------- */

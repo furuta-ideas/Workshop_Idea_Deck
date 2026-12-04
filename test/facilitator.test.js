@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, newWorkshop, newTeam } from '../server/store.js';
-import { Facilitator, parseFacilitator } from '../server/facilitator.js';
+import { Facilitator, parseFacilitator, shortenFacilitator } from '../server/facilitator.js';
 const md = readFileSync(new URL('../config/ai-facilitator.md', import.meta.url), 'utf8');
 function setup(t, approved = false) {
   const dir = mkdtempSync(join(tmpdir(), 'facilitator-')),
@@ -277,4 +277,15 @@ test('AIアシスタント: 候補は欄ごとの文字数・形式を検証し�
   assert.ok(Object.keys(chatIntents).includes('group'));
   assert.match(chatGuide('ideation', 'group'), /suggested_clusters/);
   assert.match(chatGuide('visualization', 'headline'), /3つ/);
+});
+
+test('md: 以前の長い仕様書は一度だけ短いプロンプトに置き換え、設定ブロックは保つ。書き直した指示は残す', () => {
+  const old = md.slice(0, md.lastIndexOf('```') + 3).replace('"maxAutoPerPhase": 4', '"maxAutoPerPhase": 2') +
+    ['', '', '# AIファシリテーター 挙動設計仕様書', '長い本文'].join(String.fromCharCode(10));
+  const short = shortenFacilitator(old, md);
+  assert.equal(parseFacilitator(short).maxAutoPerPhase, 2);
+  assert.doesNotMatch(short, /長い本文/);
+  assert.match(short, /【話し方】/);
+  assert.equal(shortenFacilitator(short, md), null);
+  assert.equal(shortenFacilitator(md, md), null);
 });

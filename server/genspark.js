@@ -242,7 +242,7 @@ export class Genspark {
       );
     requireThat(
       model && Object.hasOwn(provider.models, model),
-      'Gensparkで利用可能な文章モデルを管理者設定に指定してください',
+      'Gensparkで利用できる文章モデルがありません。開発者に文章モデルの指定を依頼してください',
       503,
     );
     const instruction =
@@ -348,7 +348,7 @@ export class Genspark {
       if (schema?.models.length)
         requireThat(
           schema.models.includes(model),
-          `Gensparkでは画像モデル「${model}」を現在使えません。管理者設定の画像モデルを変更してください（利用可能：${schema.models.filter((m) => m.includes('gpt-image')).join('、') || schema.models.slice(0, 8).join('、')}）`,
+          `Gensparkでは画像モデル「${model}」を現在使えません。開発者に画像モデルの変更を依頼してください（利用可能：${schema.models.filter((m) => m.includes('gpt-image')).join('、') || schema.models.slice(0, 8).join('、')}）`,
           400,
         );
       const data = await this.request(
