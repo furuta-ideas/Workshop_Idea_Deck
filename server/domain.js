@@ -489,7 +489,7 @@ export function mutate(store, user, wsId, body) {
       const t = newTeam(text(p.name, 80));
       requireThat(
         t.name && Object.keys(ws.teams).length < 50,
-        'チーム名または上限を確認してください',
+        '班の名前または上限を確認してください',
       );
       ws.teams[t.id] = t;
     } else throw new Fault(400, '未対応の操作です');

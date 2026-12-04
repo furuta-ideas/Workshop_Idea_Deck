@@ -525,7 +525,7 @@ function render() {
           `<button data-team="${esc(t.id)}" title="${esc(t.name)}" class="${t.id === teamId ? 'active' : ''}"><span><i class="team-dot"></i>${esc(t.name)}</span></button>`,
       )
       .join('') || '<p class="muted">チーム設定をお待ちください</p>'
-  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>チームの設定をお待ちください</strong>管理者は設定画面の「チーム追加」で作成できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
+  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>班の設定をお待ちください</strong>管理者は設定画面の「班追加」で作成できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
   $('#toggle-sidebar').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
     sidebarCollapsed = !sidebarCollapsed;
@@ -3574,7 +3574,7 @@ async function settings() {
       ]
         .map(([v, l]) => option(v, `${l}（${v}%）`, ws.textScale || 115))
         .join('')}</select></div><div><label for="ai-character">AIアドバイスのキャラクター</label><select id="ai-character"${disabled(writable())}>${Object.entries(characterLabels).map(([v, l]) => option(v, l, currentCharacter())).join('')}</select></div></div>
-      <label for="team-name">チーム（現在：${teams.map((t) => esc(t.name)).join('、')}）</label><div class="row team-add"><input id="team-name" placeholder="新しいチーム名" maxlength="80"${disabled(writable())}><button type="button" id="add-team"${disabled(writable())}>チーム追加</button></div>
+      <label for="team-name">班（現在：${teams.map((t) => esc(t.name)).join('、')}）</label><div class="row team-add"><input id="team-name" placeholder="新しい班名" maxlength="80"${disabled(writable())}><button type="button" id="add-team"${disabled(writable())}>班追加</button></div>
       <p class="muted">完了は閲覧のみ、破棄は参加者の閲覧を停止します。投票時間の変更は次の「開始 / 再開」から反映します。 <button type="button" id="delete-workshop" class="text-button danger">このワークショップを削除する</button></p></section>`
     : '';
   const prompts = `<section id="prompt-settings"><h3>AIへの指示（プロンプト）</h3>${prompt('facilitator-prompt', 'AIファシリテータ用プロンプト', document_.prompt, 100000)}${prompt('ai-press-prompt', '模擬プレスリリース用プロンプト', me.ai.pressReleasePrompt || '', 6000)}${prompt('ai-prompt', 'ペーパープロト用プロンプト', me.ai.imagePrompt || '', 6000)}${prompt('ai-graphic-prompt', '会議グラレコ用プロンプト', me.ai.graphicPrompt || '', 6000)}</section>`;
@@ -3602,7 +3602,7 @@ async function settings() {
       await action('addTeam', { name });
       input.value = '';
       $('label[for="team-name"]').textContent =
-        `チーム（現在：${Object.values(ws.teams).map((t) => t.name).join('、')}）`;
+        `班（現在：${Object.values(ws.teams).map((t) => t.name).join('、')}）`;
       settingsStatus(`「${name}」を追加しました`);
       render();
     });
