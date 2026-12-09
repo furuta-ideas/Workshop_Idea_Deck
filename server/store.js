@@ -218,6 +218,28 @@ export class Store {
     this.volatile.delete(`${table}:${key}`);
     this.db.prepare(`DELETE FROM ${this.table(table)} WHERE ${this.keyColumn(table)}=?`).run(key);
   }
+  // 「完全に削除」: the workshop and everything stored for it. Its pictures, undo history,
+  // join records and Notion copies live in kv under keys that contain the workshop's id.
+  purgeWorkshop(wsId) {
+    this.tx(() => {
+      this.del('workshops', wsId);
+      const keys = this.db.prepare('SELECT id FROM kv').all().map((row) => row.id);
+      for (const key of keys) if (key.split(':').includes(wsId)) this.del('kv', key);
+      // Team pictures are stored by content: remove those no remaining workshop shows.
+      const used = new Set(
+        this.db
+          .prepare('SELECT body FROM workshops')
+          .all()
+          .flatMap((row) => Object.values(JSON.parse(row.body).teams || {}))
+          .map((team) => team.image?.blob),
+      );
+      for (const key of keys) {
+        if (!key.startsWith('blob:') || used.has(key.slice(5))) continue;
+        this.del('kv', key);
+        this.blobs.delete(key.slice(5));
+      }
+    });
+  }
   table(x) {
     if (!['users', 'workshops', 'challenges', 'kv', 'requests'].includes(x)) throw Error('table');
     return x;

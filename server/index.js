@@ -453,6 +453,13 @@ export function createApp(config = configuration(), overrides = {}) {
           'セッションを再読込してください',
           403,
         );
+      // A guest session is for one workshop. A passkey or password would turn it into a
+      // lasting login to everything this address can open.
+      requireThat(
+        !user.scope || (path !== '/api/password' && !path.startsWith('/api/auth/register/')),
+        'ゲストはパスキーやパスワードを登録できません',
+        403,
+      );
       if (path === '/api/me') {
         json(res, {
           email: user.email,
@@ -856,7 +863,7 @@ export function createApp(config = configuration(), overrides = {}) {
         requireThat(['active', 'archived', 'deleted', 'purge'].includes(body.state), '操作が不正です');
         if (body.state === 'purge') {
           requireThat(ws.deleted, '完全に削除できるのは、削除済みのワークショップだけです', 409);
-          store.del('workshops', ws.id);
+          store.purgeWorkshop(ws.id);
           store.audit('workshop-purge', { wsId: ws.id, actor: hash(user.email) });
           json(res, { ok: true });
           return;

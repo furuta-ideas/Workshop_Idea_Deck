@@ -384,7 +384,7 @@ async function showJoinQR() {
   const address = q.url.replace(/^https?:\/\//, ''),
     number = `${q.code.slice(0, 3)} ${q.code.slice(3)}`;
   openDialog(
-    `<section class="qr-screen join-screen"><h2>ワークショップに参加してください</h2><div class="qr-row"><div class="qr-text"><p class="qr-name">${esc(ws.name)}</p><p class="join-label">① このアドレスを開く</p><p class="join-url">${esc(address)}</p><p class="join-label">② メールアドレスと、この番号を入力する</p><p class="join-code">${esc(number)}</p><p class="join-label">③ メールに届いた2桁の認証コードを入力する</p></div><div class="join-qr"><img src="${q.dataUrl}" alt="参加用QRコード"><span>QRコードをPCに読み取っても開けます</span></div></div></section>`,
+    `<section class="qr-screen join-screen"><h2>ワークショップに参加してください</h2><div class="qr-row"><div class="qr-text"><p class="qr-name">${esc(ws.name)}</p><p class="join-label">① このアドレスを開く</p><p class="join-url">${esc(address)}</p><p class="join-label">② メールアドレスと、この番号を入力する</p><p class="join-code">${esc(number)}</p><p class="join-label">③ メールに届いた4桁の認証コードを入力する</p></div><div class="join-qr"><img src="${q.dataUrl}" alt="参加用QRコード"><span>QRコードをPCに読み取っても開けます</span></div></div></section>`,
   );
   modal.classList.add('qr-modal');
 }
@@ -453,7 +453,7 @@ function login() {
         $('#otp-field').hidden = false;
         $('#email').readOnly = true;
         if ($('#ws-code')) $('#ws-code').readOnly = true;
-        // A guest's code is 2 digits; an admin's address keeps 6.
+        // A guest's code is 4 digits; an admin's address keeps 6.
         const digits = result.digits || 6;
         $('#otp-label').textContent = `メールに届いた${digits}桁の認証コード`;
         $('#otp').maxLength = digits;

@@ -92,7 +92,7 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
         proposal: 'audio-test',
       };
     } else if (path === '/api/join/start')
-      data = { challenge: 'join-1', digits: 2, message: 'メールに2桁の認証コードを送りました。' };
+      data = { challenge: 'join-1', digits: 4, message: 'メールに4桁の認証コードを送りました。' };
     else if (path === '/api/join/verify') {
       state.joined = true;
       data = { status: 'approved', workshopId: ws.id, csrf: 'test' };
@@ -2113,7 +2113,7 @@ test('DOM: Notionへは設定画面の「エクスポート」を押したとき
   );
 });
 
-test('DOM: 参加ページ（/j）はメール・ワークショップの番号・2桁の認証コードで入り、そのワークショップが開く', async (t) => {
+test('DOM: 参加ページ（/j）はメール・ワークショップの番号・4桁の認証コードで入り、そのワークショップが開く', async (t) => {
   const f = await setup(
     t,
     '編集者',
@@ -2134,16 +2134,16 @@ test('DOM: 参加ページ（/j）はメール・ワークショップの番号�
   const start = f.calls.find((c) => c.path === '/api/join/start');
   assert.deepEqual(start.body, { email: 'guest@example.test', code: '482913' });
   assert.equal(f.calls.some((c) => c.path === '/api/auth/start'), false);
-  // The emailed code is 2 digits.
+  // The emailed code is 4 digits.
   assert.equal(f.doc.querySelector('#otp-field').hidden, false);
-  assert.match(f.doc.querySelector('#otp-label').textContent, /2桁/);
-  assert.equal(f.doc.querySelector('#otp').maxLength, 2);
-  f.doc.querySelector('#otp').value = '42';
+  assert.match(f.doc.querySelector('#otp-label').textContent, /4桁/);
+  assert.equal(f.doc.querySelector('#otp').maxLength, 4);
+  f.doc.querySelector('#otp').value = '4271';
   submit();
   await settle();
   await settle();
   const verify = f.calls.find((c) => c.path === '/api/join/verify');
-  assert.deepEqual(verify.body, { challenge: 'join-1', code: '42' });
+  assert.deepEqual(verify.body, { challenge: 'join-1', code: '4271' });
   // Logged in, and straight into the workshop (not the list).
   assert.equal(f.doc.querySelector('.workshop-list'), null);
   assert.equal(f.doc.querySelectorAll('[data-tab]').length, 4);
@@ -2167,7 +2167,7 @@ test('DOM: 管理者は投影用の参加画面（短いアドレスと6桁の�
   assert.equal(f.doc.querySelector('.join-url').textContent, 'localhost:4317/j');
   assert.equal(f.doc.querySelector('.join-code').textContent, '482 913');
   assert.equal(f.doc.querySelector('.join-qr span').textContent, 'QRコードをPCに読み取っても開けます');
-  assert.match(f.doc.querySelector('.join-screen').textContent, /2桁の認証コード/);
+  assert.match(f.doc.querySelector('.join-screen').textContent, /4桁の認証コード/);
   assert.ok(f.doc.querySelector('.join-qr img').getAttribute('src').startsWith('data:image/'));
   f.doc.querySelector('#modal-close').click();
   click(f, '#settings');

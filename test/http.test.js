@@ -123,11 +123,28 @@ test('HTTP: 新規作成はNotionを待たずアプリ内で完了し、一覧�
   const editor = await f.login('editor@example.test');
   assert.equal((await shelf('deleted', editor)).status, 403);
   assert.equal((await shelf('gone')).status, 400);
-  // Purge: gone for good, only from the deleted ones.
+  // Purge: gone for good, only from the deleted ones — pictures included.
   await shelf('deleted');
+  const other = newWorkshop('残すボード', 'admin@example.test');
+  Object.values(other.teams)[0].image = { base64: 'b3RoZXI=' };
+  f.app.store.put('workshops', other.id, other);
+  {
+    const w = f.app.store.get('workshops', ws.id);
+    w.teams[teamId].image = { base64: 'cHVyZ2Vk' };
+    f.app.store.put('workshops', ws.id, w);
+  }
+  for (const key of [`talk-image:${ws.id}:${teamId}:aa`, `node-image:${ws.id}:${teamId}:n`, `idea-image:${ws.id}:bb`])
+    f.app.store.put('kv', key, { base64: 'cHVyZ2Vk' });
+  const keys = () => f.app.store.db.prepare('SELECT id FROM kv').all().map((r) => r.id);
+  const pictures = () => keys().filter((k) => k.startsWith('blob:')).length;
+  assert.equal(pictures(), 2);
   assert.equal((await shelf('purge')).status, 200);
   assert.equal(await list(), undefined);
   assert.ok(!f.app.store.get('workshops', ws.id));
+  assert.deepEqual(keys().filter((k) => k.includes(ws.id)), []);
+  // The other workshop keeps its picture.
+  assert.equal(pictures(), 1);
+  assert.equal(Object.values(f.app.store.get('workshops', other.id).teams)[0].image.base64, 'b3RoZXI=');
   assert.equal(notionCalls, 0);
 });
 
@@ -924,22 +941,22 @@ test('HTTP: QR参加はOTPが通ったメールを編集者として自動登録
   assert.equal((await f.req('/api/join/start', { email, code: '000000' })).status, 403);
   const start = await f.req('/api/join/start', { email, code: qr.body.code });
   assert.equal(start.status, 200);
-  // A guest of this workshop only gets a 2-digit code, and three tries.
-  assert.equal(start.body.digits, 2);
-  assert.equal(f.codes.get(email).length, 2);
-  const wrong = f.codes.get(email) === '10' ? '11' : '10';
+  // A guest of this workshop only gets a 4-digit code, and three tries.
+  assert.equal(start.body.digits, 4);
+  assert.equal(f.codes.get(email).length, 4);
+  const wrong = f.codes.get(email) === '1000' ? '1001' : '1000';
   assert.equal(
     (await f.req('/api/join/verify', { challenge: start.body.challenge, code: wrong })).status,
     401,
   );
-  // An address known from another workshop is a guest here too: 2 digits (its session will
+  // An address known from another workshop is a guest here too: 4 digits (its session will
   // be for this workshop only).
   {
     const elsewhere = newWorkshop('以前のボード', 'admin@example.test');
     elsewhere.members['returning@example.test'] = { role: '編集者', teamId: null };
     f.app.store.put('workshops', elsewhere.id, elsewhere);
     const again = await f.req('/api/join/start', { email: 'returning@example.test', code: qr.body.code });
-    assert.equal(again.body.digits, 2);
+    assert.equal(again.body.digits, 4);
     f.app.store.del('workshops', elsewhere.id);
   }
   // An admin's address never gets the short code: it keeps its ordinary login.
@@ -948,7 +965,7 @@ test('HTTP: QR参加はOTPが通ったメールを編集者として自動登録
   assert.equal(f.codes.get('admin@example.test').length, 6);
   {
     const tries = await f.req('/api/join/start', { email: 'tries@example.test', code: qr.body.code });
-    const bad = f.codes.get('tries@example.test') === '10' ? '11' : '10';
+    const bad = f.codes.get('tries@example.test') === '1000' ? '1001' : '1000';
     for (let i = 0; i < 3; i++)
       assert.equal((await f.req('/api/join/verify', { challenge: tries.body.challenge, code: bad })).status, 401);
     // The right code after three wrong ones is refused too.
@@ -994,6 +1011,14 @@ test('HTTP: QR参加はOTPが通ったメールを編集者として自動登録
     assert.equal((await f.req('/api/join-url', { url: 'https://x.gd/evil' }, guest)).status, 403);
     f.app.store.del('workshops', elsewhere.id);
   }
+  // A guest cannot add a lasting way to log in to the address.
+  for (const [path, body] of [
+    ['/api/auth/register/options', {}],
+    ['/api/auth/register/verify', {}],
+    ['/api/password', { password: 'test-password-123' }],
+  ])
+    assert.equal((await f.req(path, body, guest)).status, 403, path);
+  assert.equal(f.app.store.get('users', email).password, undefined);
   // The short address the admin registers is what the join screen shows.
   assert.equal((await f.req('/api/join-url', { url: 'http://x.gd/abc' }, admin)).status, 400);
   assert.equal((await f.req('/api/join-url', { url: 'https://x.gd/sXAuq' }, admin)).body.url, 'https://x.gd/sXAuq');

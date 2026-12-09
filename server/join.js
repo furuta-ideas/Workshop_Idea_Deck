@@ -25,13 +25,13 @@ export class Join {
     requireThat(found,'ワークショップの番号を確認してください',403);
     return found.id;
   }
-  // The emailed code is 2 digits for a guest. An admin's address keeps the 6-digit code and
+  // The emailed code is 4 digits for a guest. An admin's address keeps the 6-digit code and
   // gets its ordinary (admin) login.
   shortCode(ws,email){
     const account=this.store.get('users',email);
     if(account?.admin||email===normalizeEmail(this.config.adminEmail||''))return false;
     if(ws.members[email]?.role==='管理者')return false;
-    // v0.30: also for an address known from other workshops. The session a 2-digit code
+    // v0.30: also for an address known from other workshops. The session a 4-digit code
     // gives is for this workshop only and never has admin rights, so it opens nothing else.
     return true;
   }
@@ -42,11 +42,13 @@ export class Join {
     requireThat(email.length<=254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),'メールアドレスを確認してください');
     requireThat(!this.store.get('users',email)?.disabled,'このアカウントは参加できません',403);
     rateLimit(this.store,`otp:${email}`,4,600000);
+    // A short code can be guessed by asking for new ones again and again.
+    rateLimit(this.store,`join-day:${email}`,30,86400000);
     const short=this.shortCode(ws,email);
-    const challenge=id(),code=short?String(randomInt(10,100)):String(randomInt(100000,1000000));
+    const challenge=id(),code=short?String(randomInt(1000,10000)):String(randomInt(100000,1000000));
     this.store.put('challenges',challenge,{type:'join-otp',email,wsId:ws.id,digest:hash(`${challenge}:${code}`),attempts:0,max:short?3:5,expires:Date.now()+600000});
     try{await this.auth.sendOtp(email,code);}catch(error){this.store.del('challenges',challenge);throw error;}
-    return {challenge,workshop:ws.name,digits:short?2:6,message:`メールに${short?2:6}桁の認証コードを送りました。`};
+    return {challenge,workshop:ws.name,digits:short?4:6,message:`メールに${short?4:6}桁の認証コードを送りました。`};
   }
   // v0.19: a verified email becomes an editor of the workshop at once (no approval, no team).
   async verify(body,res,remote=(fn)=>fn()){
@@ -68,7 +70,7 @@ export class Join {
     this.store.put('kv',this.requestKey(ws.id,c.email),{id:hash(c.email),wsId:ws.id,email:c.email,verifiedAt:Date.now(),status:'approved'});
     this.store.audit('join-auto',{wsId:ws.id,participant:hash(c.email)});
     return {status:'approved',workshopId:ws.id,workshop:ws.name,guest:c.max===3,
-      // A guest (2-digit code) gets a session for this workshop only, and no 24-hour pass
+      // A guest (4-digit code) gets a session for this workshop only, and no 24-hour pass
       // for the ordinary login.
       ...this.auth.session(c.email,res,c.max===3?{scope:ws.id}:{trust:true})};
   }
