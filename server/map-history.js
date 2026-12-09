@@ -108,11 +108,6 @@ export function undoMap(store, ws, team, user) {
   for (const [email, ballot] of Object.entries(entry.votes)) {
     const existing = ws.votes.cards[email] || {},
       merged = { ...existing, ...ballot };
-    requireThat(
-      Object.values(merged).reduce((a, n) => a + n, 0) <= ws.budgets.cards,
-      '削除後の投票と競合しています。票数を調整してから取り消してください',
-      409,
-    );
     ws.votes.cards[email] = merged;
   }
   if (Object.keys(entry.baseline).length) {

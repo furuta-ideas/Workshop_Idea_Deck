@@ -190,7 +190,14 @@ export class Notion {
         team = newTeam(group);
         ws.teams[team.id] = team;
       }
-      members[email] = { role, teamId: team?.id || null, notionPageId: row.id };
+      // A role changed in the app's アクセス者一覧 stays until the next export has sent it.
+      const edited = ws.members?.[email]?.roleLocal ? ws.members[email].role : null;
+      members[email] = {
+        role: edited || role,
+        teamId: team?.id || null,
+        notionPageId: row.id,
+        ...(edited && edited !== role ? { roleLocal: true } : {}),
+      };
       const user = this.store.get('users', email) || {
         email,
         id: id(),
@@ -554,15 +561,28 @@ export class Notion {
   async addMissingMembers(ws) {
     const source = await this.sourceFor(ws);
     const rows = await this.list(`data_sources/${source}/query`, 'POST');
-    const listed = new Set(
-      rows.filter((x) => !x.archived && !x.in_trash).map((p) => normalizeEmail(title(p.properties.名前))),
+    const listed = new Map(
+      rows.filter((x) => !x.archived && !x.in_trash).map((p) => [normalizeEmail(title(p.properties.名前)), p]),
     );
-    for (const [email, member] of Object.entries(ws.members))
-      if (!listed.has(email))
+    let sent = false;
+    for (const [email, member] of Object.entries(ws.members)) {
+      const row = listed.get(email);
+      if (!row)
         await this.call('pages', 'POST', {
           parent: { type: 'data_source_id', data_source_id: source },
           properties: { 名前: { title: rt(email) }, 選択: { select: { name: member.role } } },
         });
+      // A role changed in the app's アクセス者一覧.
+      else if (row.properties.選択?.select?.name !== member.role)
+        await this.call(`pages/${row.id}`, 'PATCH', {
+          properties: { 選択: { select: { name: member.role } } },
+        });
+      sent ||= !!member.roleLocal;
+    }
+    if (!sent) return;
+    const latest = this.store.get('workshops', ws.id);
+    for (const member of Object.values(latest?.members || {})) delete member.roleLocal;
+    if (latest) this.store.put('workshops', latest.id, latest);
   }
   async setMember(ws, email, member) {
     const source = await this.sourceFor(ws);

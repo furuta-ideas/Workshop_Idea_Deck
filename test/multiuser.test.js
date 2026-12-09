@@ -120,11 +120,11 @@ async function setup(t) {
   return { app, ai, ws, team, other, member, req, act, url, saved, open };
 }
 
-test('同時利用: ④の自分の入力の保存が、他の人の入力と音声記録を上書きしない', async (t) => {
+test('同時利用: ③の自分の入力の保存が、他の人の入力と音声記録を上書きしない', async (t) => {
   const f = await setup(t),
     a = f.member('a@example.test'),
     b = f.member('b@example.test');
-  const screen = await f.open(a, 3);
+  const screen = await f.open(a, 2);
   screen.type('#headline', 'Aさんの見出し');
   // While A is typing, B fills other fields and speech is added to the record.
   await f.act(b, 'discussion', { teamId: f.team.id, who: 'Bさんの対象', features: ['Bの特長', '', ''] });
@@ -156,7 +156,7 @@ test('同時利用: 他の班の作業では画面を描き直さず、自分の
   const f = await setup(t),
     a = f.member('a@example.test'),
     b = f.member('b@example.test');
-  const screen = await f.open(a, 3);
+  const screen = await f.open(a, 2);
   const field = screen.doc.querySelector('#headline');
   field.focus();
   await f.act(b, 'createTopic', { teamId: f.other.id, anchorId: 'theme', placement: 'child', text: '他班' });
@@ -185,7 +185,7 @@ test('同時利用: 同じ班の画像生成は1回だけ。AIが長く答えて
 test('同時利用: 画像の生成中に別の画面へ移っても、できた画像は保存される', async (t) => {
   const f = await setup(t),
     a = f.member('a@example.test');
-  const screen = await f.open(a, 3);
+  const screen = await f.open(a, 2);
   screen.doc.querySelector('.visualize-button').click();
   await wait(150);
   await screen.go(1);

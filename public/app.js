@@ -31,8 +31,9 @@ function creditBar({ balance, total }) {
 }
 const buildLabel = () =>
   `<small class="build-info">ビルド ${esc(build.builtAt)}（日本時間）</small>`;
+// The settings button: three sliders. (The gear of earlier versions was drawn unevenly.)
 const gearIcon = () =>
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3h6l1-3 3-1-1-3 2-2-2-2 1-3-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  '<svg class="settings-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 6h9M19 6h1M4 12h3M13 12h7M4 18h10M20 18h0"/><circle cx="16" cy="6" r="2.5"/><circle cx="10" cy="12" r="2.5"/><circle cx="17" cy="18" r="2.5"/></svg>';
 let sidebarCollapsed = false;
 try {
   sidebarCollapsed = localStorage.getItem('workshop-sidebar-collapsed') === 'true';
@@ -63,15 +64,38 @@ const invitation = new URL(location.href).searchParams.get('workshop') || joinId
 const joinPath = location.pathname === '/j';
 const joinNumber = (new URL(location.href).searchParams.get('c') || '').replace(/\D/g, '').slice(0, 6);
 const joining = joinPath || !!joinId;
-// Steps: 0 ① talk (voice log) / 1 ② mind map / 2 ③ cards and deck / 3 ④ press release /
-// 4 ⑤ paper prototypes and voting.
+// Steps (v0.39): 0 ① talk (the record of the discussion) / 1 ② mind map / 2 ③ the deck, the
+// outline of the idea and its evaluation (the press release step of earlier versions is part
+// of it) / 3 ④ paper prototypes and voting.
 const titles = [
-  'ワイガヤ（音声記録）',
-  'もやもやの言語化',
-  'カードで議論深耕',
-  '模擬プレスの作成',
+  'ワイガヤ（発散）',
+  'マインドマップ（収束）',
+  'アイデアデッキ（深耕）',
   'ペーパープロトの作成',
 ];
+const TAB = { talk: 0, map: 1, deck: 2, ideas: 3 };
+// The colour theme of each step (the style sheet numbers them from the mind map).
+const stepTone = () => (tab === TAB.talk ? 'w' : tab === TAB.ideas ? 3 : tab - 1);
+// A picture in the ① record is a line of its own (see server/record.js).
+const pictureLine = /^〔(画像|グラレコ|AI画像|ペーパープロト):([a-f0-9]{8,64})〕$/;
+const pictureMark = (kind, id) => `〔${kind}:${id}〕`;
+function recordParts(text) {
+  const parts = [];
+  let run = [];
+  const flush = () => {
+    if (run.join('\n').trim()) parts.push({ text: run.join('\n').replace(/^\n+|\n+$/g, '') });
+    run = [];
+  };
+  for (const line of String(text || '').split('\n')) {
+    const m = pictureLine.exec(line.trim());
+    if (m) {
+      flush();
+      parts.push({ kind: m[1], id: m[2] });
+    } else run.push(line);
+  }
+  flush();
+  return parts;
+}
 const TALK_SEGMENT_MS = 60000;
 // ① voice log: the microphone session that keeps running across the tabs.
 let talk = null;
@@ -92,7 +116,7 @@ let mapFit = false,
   mapUndoBusy = false,
   pointerDragging = false,
   generationBusy = false;
-const advicePhases = ['ideation', 'ideation', 'selection', 'visualization', 'voting'];
+const advicePhases = ['ideation', 'ideation', 'visualization', 'voting'];
 const brand = () =>
   '<div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><div class="brand-name">アイディアワークショップ支援ツール</div><div class="brand-sub">SMALL INSIGHTS. NEW POSSIBILITIES.</div></div></div>';
 function toast(message, error = false) {
@@ -146,6 +170,59 @@ $('#modal-close').onclick = () => modal.close();
 modal.addEventListener('click', (e) => {
   if (e.target === modal) modal.close();
 });
+// 班 are added, renamed and deleted by an administrator of a workshop in progress.
+const canManageTeams = () => !!me?.admin && writable();
+function teamDialog(existing) {
+  if (!canManageTeams()) return;
+  const only = Object.keys(ws.teams).length <= 1;
+  openDialog(
+    `<h2>${existing ? '班の名前の変更・削除' : '班を追加'}</h2><form id="team-form"><label for="team-name">班の名前</label><input id="team-name" maxlength="80" required value="${esc(existing?.name || '')}" placeholder="例：B班"><div class="row section-actions"><button class="primary">${existing ? '名前を変更' : '追加する'}</button>${existing ? `<button type="button" id="remove-team" class="danger"${disabled(!only)}>この班を削除</button>` : ''}</div>${existing && only ? '<p class="muted">最後の1班は削除できません。</p>' : ''}</form>`,
+  );
+  const input = $('#team-name');
+  input.focus();
+  input.select();
+  $('#team-form').onsubmit = guarded(async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    if (existing && name === existing.name) return modal.close();
+    await action(existing ? 'renameTeam' : 'addTeam', existing ? { teamId: existing.id, name } : { name });
+    modal.close();
+    toast(existing ? `班の名前を「${name}」に変更しました` : `「${name}」を追加しました`);
+  });
+  if (existing)
+    $('#remove-team').onclick = guarded(async () => {
+      if (
+        !confirm(
+          `「${existing.name}」を削除しますか？\nこの班のディスカッションの記録・マインドマップ・デッキ・画像がすべて消え、元に戻せません。`,
+        )
+      )
+        return;
+      if (existing.id === teamId) {
+        stopTalk();
+        stopRecording();
+      }
+      const latest = await api(`/api/workshops/${ws.id}`);
+      ws = await api(`/api/workshops/${ws.id}/action`, {
+        action: 'removeTeam',
+        payload: { teamId: existing.id },
+        revision: latest.revision,
+        requestId: crypto.randomUUID(),
+      });
+      pending = null;
+      if (!ws.teams[teamId]) {
+        teamId = Object.keys(ws.teams)[0];
+        try {
+          sessionStorage.setItem('workshop-team:' + ws.id, teamId);
+        } catch {}
+        selected = null;
+        editing = false;
+      }
+      modal.close();
+      render();
+      toast(`「${existing.name}」を削除しました`);
+    });
+}
 function team() {
   return ws?.teams[teamId];
 }
@@ -202,11 +279,11 @@ function clearDraft() {
 }
 // After a save: what was sent is no longer a change; anything typed since stays a draft.
 function markSaved(sent) {
-  const values = { transcript: sent.transcript, headline: sent.headline, who: sent.who, what: sent.what, how: sent.how, pressRelease: sent.pressRelease };
+  const values = { transcript: sent.transcript, headline: sent.headline, who: sent.who, what: sent.what, how: sent.how, pressRelease: sent.pressRelease, evaluation: sent.evaluation };
   sent.features?.forEach((v, i) => {
     if (v !== sent.featuresBase?.[i]) values['feature-' + i] = v;
   });
-  for (const step of [0, 3]) {
+  for (const step of [TAB.talk, TAB.deck]) {
     const key = `${ws.id}/${teamId}/${step}`,
       draft = drafts.get(key);
     if (!draft) continue;
@@ -249,7 +326,7 @@ async function action(action, payload) {
     activeTeam = teamId;
   // Workshop-wide settings are refused when anything changed since they were read, and in a
   // busy workshop something always has: read the latest revision just before.
-  const revision = ['settings', 'addTeam'].includes(action)
+  const revision = ['settings', 'addTeam', 'renameTeam', 'removeTeam'].includes(action)
     ? (await api(`/api/workshops/${ws.id}`)).revision
     : ws.revision;
   const result = await api(`/api/workshops/${ws.id}/action`, {
@@ -263,12 +340,10 @@ async function action(action, payload) {
   pending = null;
   if (['clearIdea', 'restoreIdea'].includes(action)) {
     clearDraft();
-    forgetDraft(`${ws.id}/${teamId}/3`);
+    forgetDraft(`${ws.id}/${teamId}/${TAB.deck}`);
   } else if (action === 'discussion') markSaved(payload);
-  if (action === 'vote' && tab === 1 && !inlineEdit) {
-    refreshVotingUI();
-    updateClocks();
-  } else renderKeeping();
+  if (action === 'vote' && tab === TAB.map && !inlineEdit) refreshVotingUI(true);
+  else renderKeeping();
   scheduleAdvice(
     {
       node: payload.id ? 'card_updated' : 'card_created',
@@ -518,14 +593,14 @@ function render() {
   }
   const t = team();
   app.dataset.view = 'workspace';
-  app.innerHTML = `<header class="topbar">${brand()}${ws ? `<nav class="tabbar tab-tone-${tab ? tab - 1 : 'w'}" aria-label="ワークショップのステップ" role="tablist">${titles.map((s, i) => `<button class="tab ${i === tab ? 'active' : ''}" data-tab="${i}" role="tab" aria-selected="${i === tab}" aria-controls="step-content"><span class="step">${['①', '②', '③', '④', '⑤'][i]}</span><span class="tab-name">${esc(s).replace('（', '<span class="tab-detail">（').replace('）', '）</span>')}</span>${i === 0 ? `<i class="rec-dot" title="録音中"${talk ? '' : ' hidden'}></i>` : ''}</button>`).join('')}</nav>` : ''}<div class="workspace-identity"><span class="identity">${esc(me.email)}</span>${creditLabel()}${buildLabel()}${me.admin ? `<button id="settings" class="icon" aria-label="管理者設定">${gearIcon()}</button>` : ''}</div></header>${me.demo ? '<div class="warning">ローカル体験モード — 体験用データを別フォルダーに保存しています。本番認証・Notion・AI送信は無効です。</div>' : ''}<div class="shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar"><div class="sidebar-tools"><button id="to-list" class="toolbar-icon" title="ワークショップ一覧へ戻る" aria-label="ワークショップ一覧へ戻る"${me.scope ? ' hidden' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button><button id="toggle-sidebar" class="sidebar-toggle" aria-label="${sidebarCollapsed ? 'メニューを展開' : 'メニューを折りたたむ'}" aria-expanded="${!sidebarCollapsed}" title="${sidebarCollapsed ? 'メニューを展開' : 'メニューを折りたたむ'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h16v16H4zM9 4v16m6-12-3 4 3 4"/></svg></button></div><div class="workspace-tag" title="${esc(ws.theme || ws.name)}">${esc(ws.name)}</div>${me.admin && !me.demo ? '<button id="show-qr" class="text-button to-list">▦ 参加方法を表示</button>' : ''}<div class="sidebar-teams"><label>TEAMS</label><div class="team-switch">${
+  app.innerHTML = `<header class="topbar">${brand()}${ws ? `<nav class="tabbar tab-tone-${stepTone()}" aria-label="ワークショップのステップ" role="tablist">${titles.map((s, i) => `<button class="tab ${i === tab ? 'active' : ''}" data-tab="${i}" role="tab" aria-selected="${i === tab}" aria-controls="step-content"><span class="step">${['①', '②', '③', '④', '⑤'][i]}</span><span class="tab-name">${esc(s).replace('（', '<span class="tab-detail">（').replace('）', '）</span>')}</span>${i === 0 ? `<i class="rec-dot" title="録音中"${talk ? '' : ' hidden'}></i>` : ''}</button>`).join('')}</nav>` : ''}<div class="workspace-identity"><span class="identity">${esc(me.email)}</span>${creditLabel()}${buildLabel()}${me.admin ? `<button id="settings" class="icon" aria-label="管理者設定">${gearIcon()}</button>` : ''}</div></header>${me.demo ? '<div class="warning">ローカル体験モード — 体験用データを別フォルダーに保存しています。本番認証・Notion・AI送信は無効です。</div>' : ''}<div class="shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar"><div class="sidebar-tools"><button id="to-list" class="toolbar-icon" title="ワークショップ一覧へ戻る" aria-label="ワークショップ一覧へ戻る"${me.scope ? ' hidden' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button><button id="toggle-sidebar" class="sidebar-toggle" aria-label="${sidebarCollapsed ? 'メニューを展開' : 'メニューを折りたたむ'}" aria-expanded="${!sidebarCollapsed}" title="${sidebarCollapsed ? 'メニューを展開' : 'メニューを折りたたむ'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h16v16H4zM9 4v16m6-12-3 4 3 4"/></svg></button></div><div class="workspace-tag" title="${esc(ws.theme || ws.name)}">${esc(ws.name)}</div>${me.admin && !me.demo ? '<button id="show-qr" class="text-button to-list">▦ 参加方法を表示</button>' : ''}<div class="sidebar-teams" id="sidebar-teams"${canManageTeams() ? ' data-manage title="空いているところをクリックすると、班を追加できます"' : ''}><label>班</label><div class="team-switch">${
     Object.values(ws?.teams || {})
       .map(
         (t, i) =>
-          `<button data-team="${esc(t.id)}" title="${esc(t.name)}" class="${t.id === teamId ? 'active' : ''}"><span><i class="team-dot"></i>${esc(t.name)}</span></button>`,
+          `<button data-team="${esc(t.id)}" title="${esc(t.name)}${t.id === teamId && canManageTeams() ? '（クリックで名前の変更・削除）' : ''}" class="${t.id === teamId ? 'active' : ''}"><span><i class="team-dot"></i>${esc(t.name)}</span>${t.id === teamId && canManageTeams() ? '<i class="team-edit" aria-hidden="true">✎</i>' : ''}</button>`,
       )
-      .join('') || '<p class="muted">チーム設定をお待ちください</p>'
-  }</div></div><div class="sidebar-foot">${me.notion?.enabled ? `<button id="export-notion" class="save-log export-notion" title="いまの内容をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）"${disabled(writable())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button><span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${tab ? tab - 1 : 'w'}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === 4 ? stepContent() : '<div class="empty"><strong>班の設定をお待ちください</strong>管理者は設定画面の「班追加」で作成できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
+      .join('') || '<p class="muted">班の設定をお待ちください</p>'
+  }</div>${canManageTeams() ? '<p class="team-hint" aria-hidden="true">＋ 空いているところをクリックして班を追加</p>' : ''}</div><div class="sidebar-foot">${me.notion?.enabled ? `<span class="connection" id="export-status">${exportStatus()}</span>` : `<span class="connection">● ${connectionLabel()}</span>`}</div></aside><main class="main" data-step="${stepTone()}">${ws ? `${!writable() ? '<div class="notice meta-badges">閲覧モードです。進行中のワークショップで編集権限があるときに操作できます。</div>' : ''}${me.admin && ws.notion?.conflict ? '<div class="warning meta-badges">Notionとの更新競合があります。管理者設定から解決してください。</div>' : ''}${teamNotice()}${ws.notion?.provisioning ? '<div class="notice">Notionのワークショップテンプレートを準備しています。完了すると自動でマップを表示します。</div>' : ''}${ws.creationError ? `<div class="warning">${esc(ws.creationError)}</div>` : ''}<div id="sync-banner"></div><section id="step-content" role="tabpanel">${t || tab === TAB.ideas ? stepContent() : '<div class="empty"><strong>班の設定をお待ちください</strong>管理者は、左の「班」の空いているところをクリックして作成できます。</div>'}</section>${t ? adviceView() : ''}` : ''}</main></div>`;
   $('#toggle-sidebar').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
     sidebarCollapsed = !sidebarCollapsed;
@@ -540,14 +615,13 @@ function render() {
   });
   if (me.admin) $('#settings').onclick = guarded(settings);
   if ($('#show-qr')) $('#show-qr').onclick = guarded(showJoinQR);
-  if ($('#export-notion'))
-    $('#export-notion').onclick = guarded(async () => {
+  // 班: an administrator adds one by clicking the empty part of the list, and renames or
+  // deletes the open one by clicking its name.
+  if (canManageTeams())
+    $('#sidebar-teams').onclick = guarded(async (e) => {
+      if (e.target.closest('[data-team]')) return;
       if (inlineEdit && !(await commitInline())) return;
-      // What is being typed (here, or left as a draft on ① or ④) goes into Notion too.
-      await saveTypedText();
-      ws = await api(`/api/workshops/${ws.id}/export`, {});
-      $('#export-status').innerHTML = exportStatus();
-      toast('Notionへの書き出しを始めました。終わると左下に時刻が出ます');
+      teamDialog();
     });
   $('#to-list').onclick = guarded(async () => {
     if (inlineEdit && !(await commitInline())) return;
@@ -558,7 +632,8 @@ function render() {
     (b) =>
       (b.onclick = guarded(async () => {
         if (inlineEdit && !(await commitInline())) return;
-        if (talk && b.dataset.team !== teamId && !confirm('録音を停止して、チームを切り替えますか？'))
+        if (b.dataset.team === teamId && canManageTeams()) return teamDialog(team());
+        if (talk && b.dataset.team !== teamId && !confirm('録音を停止して、班を切り替えますか？'))
           return;
         remember();
         if (b.dataset.team !== teamId) stopTalk();
@@ -585,9 +660,14 @@ function render() {
         render();
       })),
   );
-  if (t || tab === 4) {
+  if (t || tab === TAB.ideas) {
     bindStep();
     restore();
+    // ① is drawn from the record, with what was being typed put back into it.
+    if (tab === TAB.talk) {
+      renderRecord();
+      if (talk && $('#record')) $('#record').scrollTop = $('#record').scrollHeight;
+    }
     $$('[data-draft]').forEach((el) =>
       el.addEventListener('input', () => {
         editing = true;
@@ -618,7 +698,7 @@ function contentStatus() {
             ? '● Notionへの書き出し待ち'
             : s.at
               ? `● 最終記録 ${time(s.at)}（「エクスポート」を押すと、変わった部分だけを「ワークショップの記録」に上書きします）`
-              : '● 左下の「エクスポート」を押したときだけ、Notionの「ワークショップの記録」に書き出します';
+              : '● この画面の下の「エクスポート」を押したときだけ、Notionの「ワークショップの記録」に書き出します';
   return `<div class="content-status ${problem ? 'content-warning' : ''}" role="status"><span>${label} </span><a href="https://www.notion.so/${ws.notion.pageId.replaceAll('-', '')}" target="_blank" rel="noopener">記録を開く ↗</a>${problem ? '<button id="retry-content-sync">同期を再試行</button>' : ''}</div>`;
 }
 let mapActivityTimer,
@@ -702,16 +782,16 @@ async function saveTypedText() {
   if (!ws || !team() || !editableTeam()) return;
   const draft = (step) => drafts.get(`${ws.id}/${teamId}/${step}`);
   const base = (step, name) => draftBases.get(`${ws.id}/${teamId}/${step}`)?.[name];
-  const open = (tab === 0 && $('#transcript')) || (tab === 3 && $('#discussion-form'));
+  const open = (tab === TAB.talk && $('#transcript')) || (tab === TAB.deck && $('#discussion-form'));
   const payload = open && editing ? typedChanges() : {};
-  const outline = tab === 3 && open ? null : draft(3);
+  const outline = tab === TAB.deck && open ? null : draft(TAB.deck);
   if (outline) {
-    for (const key of ['headline', 'who', 'what', 'how', 'pressRelease'])
+    for (const key of ['headline', 'who', 'what', 'how', 'pressRelease', 'evaluation'])
       if (outline[key] !== undefined) payload[key] = outline[key];
     if ([0, 1, 2].some((i) => outline['feature-' + i] !== undefined)) {
       const line = (v) => String(v ?? '').replace(/\s*\n\s*/g, ' ');
       const current = (i) => team().discussion.features?.[i] || '';
-      payload.featuresBase = [0, 1, 2].map((i) => line(base(3, 'feature-' + i) ?? current(i)));
+      payload.featuresBase = [0, 1, 2].map((i) => line(base(TAB.deck, 'feature-' + i) ?? current(i)));
       payload.features = [0, 1, 2].map((i) => line(outline['feature-' + i] ?? payload.featuresBase[i]));
     }
   }
@@ -746,7 +826,6 @@ function stepContent() {
   if (tab === 0) return talkView();
   if (tab === 1) return mapView();
   if (tab === 2) return cardDeckView();
-  if (tab === 3) return pressView();
   return ideaView();
 }
 function mapNodes() {
@@ -800,6 +879,16 @@ function descendantCount(id, nodes = team().nodes) {
   }
   return visited.size;
 }
+// ②: the background colours a topic can be given (0: none). The text keeps its dark colour,
+// and each of these is light enough for it to read well.
+const topicTones = [
+  [0, 'なし'],
+  [1, '緑'],
+  [2, 'オレンジ'],
+  [3, '青'],
+  [4, '紫'],
+  [5, 'ピンク'],
+];
 function mapView() {
   const t = team(),
     nodes = mapNodes(),
@@ -807,7 +896,7 @@ function mapView() {
     canEdit = editableTeam();
   const topic = (n, depth) => {
     const edit = inlineEdit?.id === n.id;
-    return `<div class="topic-box depth-${Math.min(4, depth)}"><${edit ? 'input' : 'button'} class="node ${selected === n.id ? 'selected' : ''} ${edit ? 'topic-editor' : ''}${!edit && isImageTopic(n) ? ' image-node' : ''}" ${edit ? `id="topic-editor" value="${esc(inlineEdit.text)}" maxlength="500" aria-label="トピックを編集"` : `data-node="${n.id}" data-map-target="${n.id}" draggable="${canEdit}" title="ダブルクリックで編集。Enterで同じ階層、Insertで子トピック"`} data-depth="${depth}" data-topic-id="${n.id}">${edit ? '' : isImageTopic(n) ? `<img class="node-picture" src="${topicImageUrl(n)}" alt="貼り付けた画像" draggable="false"${n.image.w && n.image.h ? ` width="${n.image.w}" height="${n.image.h}"` : ''}></button>` : `<span><i class="node-group g${n.group || 0}" aria-hidden="true"></i>${esc(n.text)}</span></button>`}${edit ? '' : nodes.some((c) => c.parent === n.id) ? `<button class="topic-toggle" data-collapse="${n.id}" aria-label="${esc(n.text)}を${closed.has(n.id) ? '展開' : '折り畳む'}" aria-expanded="${!closed.has(n.id)}">${closed.has(n.id) ? descendantCount(n.id, nodes) : '−'}</button>` : ''}${edit ? '' : `<span class="topic-votes" data-topic-votes="${n.id}">${topicVoteContents(n)}</span>`}${!edit && n.image && !isImageTopic(n) ? `<button type="button" class="topic-image" data-topic-image="${n.id}" title="クリックで拡大"><img src="${topicImageUrl(n)}" alt="${esc(n.text)}の画像"${n.image.w && n.image.h ? ` width="${n.image.w}" height="${n.image.h}"` : ''}></button>` : ''}</div>`;
+    return `<div class="topic-box depth-${Math.min(4, depth)}"><${edit ? 'input' : 'button'} class="node ${selected === n.id ? 'selected' : ''} ${edit ? 'topic-editor' : ''}${!edit && isImageTopic(n) ? ' image-node' : ''}${n.group ? ` tone-${n.group}` : ''}" ${edit ? `id="topic-editor" value="${esc(inlineEdit.text)}" maxlength="500" aria-label="トピックを編集"` : `data-node="${n.id}" data-map-target="${n.id}" draggable="${canEdit}" title="ダブルクリックで編集。Enterで同じ階層、Insertで子トピック"`} data-depth="${depth}" data-topic-id="${n.id}">${edit ? '' : isImageTopic(n) ? `<img class="node-picture" src="${topicImageUrl(n)}" alt="貼り付けた画像" draggable="false"${n.image.w && n.image.h ? ` width="${n.image.w}" height="${n.image.h}"` : ''}></button>` : `<span>${esc(n.text)}</span></button>`}${edit ? '' : nodes.some((c) => c.parent === n.id) ? `<button class="topic-toggle" data-collapse="${n.id}" aria-label="${esc(n.text)}を${closed.has(n.id) ? '展開' : '折り畳む'}" aria-expanded="${!closed.has(n.id)}">${closed.has(n.id) ? descendantCount(n.id, nodes) : '−'}</button>` : ''}${edit ? '' : `<span class="topic-votes" data-topic-votes="${n.id}">${topicVoteContents(n)}</span>`}${!edit && n.image && !isImageTopic(n) ? `<button type="button" class="topic-image" data-topic-image="${n.id}" title="クリックで拡大"><img src="${topicImageUrl(n)}" alt="${esc(n.text)}の画像"${n.image.w && n.image.h ? ` width="${n.image.w}" height="${n.image.h}"` : ''}></button>` : ''}</div>`;
   };
   const branch = (parent, depth = 1) => {
     if (depth > 500) return '';
@@ -818,17 +907,25 @@ function mapView() {
     return `<ul class="branches">${children.map((n) => `<li class="tree-item">${topic(n, depth)}${closed.has(n.id) ? '' : branch(n.id, depth + 1)}</li>`).join('')}</ul>`;
   };
   const rootEdit = inlineEdit?.id === 'theme';
-  return `<div class="map-layout"><div class="panel map-panel"><div class="panel-title"><h3>気づきのマインドマップ <span class="muted">${esc(t.name)} · ${t.nodes.length} 項目</span></h3><div class="board-actions"><span class="map-tools-off" hidden>${compactVoting()}<button id="move-topic-up" class="toolbar-icon" title="上へ移動" aria-label="トピックを上へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↑</button><button id="move-topic-down" class="toolbar-icon" title="下へ移動" aria-label="トピックを下へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↓</button><button id="new-topic" class="text-button"${disabled(canEdit)}>＋ トピック</button><button id="undo-map" class="text-button" title="マップ操作を取り消す（Ctrl＋Z・最大20操作）"${disabled(canEdit && !mapUndoBusy)}>↶ 元に戻す</button><button id="copy-outline" class="text-button" title="選択した枝をコピー（Ctrl＋C）">コピー</button><button id="paste-outline" class="text-button" title="階層を保って貼り付け（Ctrl＋V）"${disabled(canEdit)}>貼り付け</button><button id="map-record" class="toolbar-icon ${recording?.destination === 'map' ? 'is-recording' : ''}" aria-label="${recording?.destination === 'map' ? '音声入力を停止' : 'マイクで音声入力'}" title="音声入力"${disabled(canEdit)}>${micIcon()}</button><button id="topic-actions" class="toolbar-icon" aria-label="トピックの操作" title="選択中のトピックを操作"${disabled(canEdit && !!selected)}>⋯</button></span>${graphicButton(canEdit)}<button id="collapse-all" class="text-button">全て折り畳む</button><button id="expand-all" class="text-button">全て展開</button><button id="zoom-out" class="text-button" aria-label="縮小">−</button><span id="zoom-label">${Math.round(zoom * 100)}%</span><button id="fit-map" class="toolbar-icon" aria-label="画面サイズに合わせて全トピックを表示" title="画面サイズに合わせる"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z"/></svg></button><button id="zoom-in" class="text-button" aria-label="拡大">＋</button></div></div>
-  <div class="vote-bar" data-vote-bar>${timerView('cards', true)}</div>
-  <div class="map-scroll" data-map-zone="detach"><div class="map-stage" id="map-stage"><div class="mindmap" id="mindmap"><svg id="map-links" class="map-links" aria-hidden="true"></svg><div class="connected-map"><div class="topic-box central-topic">${rootEdit ? `<input id="topic-editor" class="map-root topic-editor" value="${esc(inlineEdit.text)}" maxlength="500" aria-label="中心トピックを編集">` : `<button class="map-root ${selected === 'theme' ? 'selected' : ''}" data-map-target="theme" title="ダブルクリックで中心トピックを編集">${esc(t.rootText || ws.theme)}</button>`}${nodes.some((n) => n.parent === 'theme' || n.parent === null) ? `<button class="topic-toggle" data-collapse="theme" aria-label="中心トピックを${closed.has('theme') ? '展開' : '折り畳む'}" aria-expanded="${!closed.has('theme')}">${closed.has('theme') ? descendantCount('theme', nodes) : '−'}</button>` : ''}</div>${closed.has('theme') ? '' : branch('theme')}</div></div></div></div>${canEdit ? `<div class="map-add" role="group" aria-label="トピックを追加"><button type="button" id="add-sibling-fab" title="同じ階層に追加（Enter）" aria-label="同じ階層にトピックを追加"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="6" rx="2"/><rect x="2" y="15" width="12" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19.5 15v6M16.5 18h6"/></svg><span>並列</span></button><button type="button" id="add-child-fab" title="子トピックを追加（Insert）" aria-label="子トピックを追加"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="9" height="6" rx="2"/><path d="M6.5 9v8h3.5"/><rect x="10" y="14" width="9" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19 3v6M16 6h6"/></svg><span>子</span></button></div>` : ''}<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック：編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · 右クリック／長押し：メニュー · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
+  const fab = (id, label, title, icon) =>
+    `<button type="button" id="${id}" title="${title}" aria-label="${title}">${icon}<span>${label}</span></button>`;
+  const svg = (body) =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  return `<div class="map-layout"><div class="panel map-panel"><div class="panel-title"><h3>マインドマップ <span class="muted">${esc(t.name)} · ${t.nodes.length} 項目</span></h3><div class="board-actions"><span class="map-tools-off" hidden><button id="move-topic-up" class="toolbar-icon" title="上へ移動" aria-label="トピックを上へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↑</button><button id="move-topic-down" class="toolbar-icon" title="下へ移動" aria-label="トピックを下へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↓</button><button id="new-topic" class="text-button"${disabled(canEdit)}>＋ トピック</button><button id="undo-map" class="text-button" title="マップ操作を取り消す（Ctrl＋Z・最大20操作）"${disabled(canEdit && !mapUndoBusy)}>↶ 元に戻す</button><button id="copy-outline" class="text-button" title="選択した枝をコピー（Ctrl＋C）">コピー</button><button id="paste-outline" class="text-button" title="階層を保って貼り付け（Ctrl＋V）"${disabled(canEdit)}>貼り付け</button><button id="map-record" class="toolbar-icon ${recording?.destination === 'map' ? 'is-recording' : ''}" aria-label="${recording?.destination === 'map' ? '音声入力を停止' : 'マイクで音声入力'}" title="音声入力"${disabled(canEdit)}>${micIcon()}</button><button id="topic-actions" class="toolbar-icon" aria-label="トピックの操作" title="選択中のトピックを操作"${disabled(canEdit && !!selected)}>⋯</button></span><button id="collapse-all" class="text-button">全て折り畳む</button><button id="expand-all" class="text-button">全て展開</button><button id="zoom-out" class="text-button" aria-label="縮小">−</button><span id="zoom-label">${Math.round(zoom * 100)}%</span><button id="fit-map" class="toolbar-icon" aria-label="画面サイズに合わせて全トピックを表示" title="画面サイズに合わせる"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z"/></svg></button><button id="zoom-in" class="text-button" aria-label="拡大">＋</button></div></div>
+  <div class="map-scroll" data-map-zone="detach"><div class="map-stage" id="map-stage"><div class="mindmap" id="mindmap"><svg id="map-links" class="map-links" aria-hidden="true"></svg><div class="connected-map"><div class="topic-box central-topic">${rootEdit ? `<input id="topic-editor" class="map-root topic-editor" value="${esc(inlineEdit.text)}" maxlength="500" aria-label="中心トピックを編集">` : `<button class="map-root ${selected === 'theme' ? 'selected' : ''}" data-map-target="theme" title="ダブルクリックで中心トピックを編集">${esc(t.rootText || ws.theme)}</button>`}${nodes.some((n) => n.parent === 'theme' || n.parent === null) ? `<button class="topic-toggle" data-collapse="theme" aria-label="中心トピックを${closed.has('theme') ? '展開' : '折り畳む'}" aria-expanded="${!closed.has('theme')}">${closed.has('theme') ? descendantCount('theme', nodes) : '−'}</button>` : ''}</div>${closed.has('theme') ? '' : branch('theme')}</div></div></div></div>${
+    canEdit
+      ? `<div class="map-add" role="group" aria-label="選んだトピックの操作"><button type="button" id="unpin-fab" class="fab-mini" title="選んだトピックへの自分の票を1票取り消す" aria-label="選んだトピックへの自分の票を1票取り消す" hidden>−1</button>${fab('pin-fab', 'PIN', '選んだトピックに投票する（押すたびに1票）', svg('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/>'))}${fab('color-fab', '色', '選んだトピックの背景色を変える', svg('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.9 2-2 0-1.3-1-1.7-1-2.8 0-.8.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.2-4-7.7-9-7.7Z"/><circle cx="7.6" cy="11.6" r="1.1" fill="currentColor"/><circle cx="10.6" cy="7.6" r="1.1" fill="currentColor"/><circle cx="15.4" cy="7.9" r="1.1" fill="currentColor"/>'))}${fab('add-sibling-fab', '並列', '同じ階層に追加（Enter）', svg('<rect x="2" y="3" width="12" height="6" rx="2"/><rect x="2" y="15" width="12" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19.5 15v6M16.5 18h6"/>'))}${fab('add-child-fab', '子', '子トピックを追加（Insert）', svg('<rect x="2" y="3" width="9" height="6" rx="2"/><path d="M6.5 9v8h3.5"/><rect x="10" y="14" width="9" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19 3v6M16 6h6"/>'))}<div class="color-pop" id="color-pop" role="group" aria-label="背景色" hidden>${topicTones.map(([group, label]) => `<button type="button" class="tone-swatch tone-${group}" data-tone="${group}" title="${label}" aria-label="背景色：${label}">${group ? '' : '<span aria-hidden="true">なし</span>'}</button>`).join('')}</div></div>`
+      : ''
+  }<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック：編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · 右クリック／長押し：メニュー · PIN：選んだトピックに投票 · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
 }
 function topicActionsDialog() {
   if (!editableTeam() || !selected) return;
   const node = team().nodes.find((n) => n.id === selected),
     root = selected === 'theme';
   if (!node && !root) return;
+  const mine = node ? ws.votes.cards.mine[node.id] || 0 : 0;
   openDialog(
-    `<h2>トピックの操作</h2><p>${esc(root ? team().rootText || ws.theme : node.text)}</p><div class="topic-menu"><button id="edit-topic">文字を編集（F2）</button><button id="add-sibling">同階層を追加（Enter）</button><button id="add-child-topic">子を追加（Insert）</button>${root ? '' : `<button id="connect-node">接続先を選ぶ</button><button id="detach-node">枝ごと切り離す</button><button id="delete-node" class="danger">削除（Delete）</button><div class="colors">${Array.from({ length: 8 }, (_, i) => `<button class="color g${i}" data-topic-color="${i}" aria-label="色グループ${i + 1}" aria-pressed="${node.group === i}"></button>`).join('')}</div>`}</div>`,
+    `<h2>トピックの操作</h2><p>${esc(root ? team().rootText || ws.theme : node.text)}</p><div class="topic-menu"><button id="edit-topic">文字を編集（F2）</button><button id="add-sibling">同階層を追加（Enter）</button><button id="add-child-topic">子を追加（Insert）</button>${root ? '' : `<button id="vote-topic">投票する（PIN）</button>${mine ? `<button id="unvote-topic">自分の票を1票取り消す（いま${mine}票）</button>` : ''}<button id="connect-node">接続先を選ぶ</button><button id="detach-node">枝ごと切り離す</button><button id="delete-node" class="danger">削除（Delete）</button><div class="colors">${topicTones.map(([group, label]) => `<button class="color tone-swatch tone-${group}" data-topic-color="${group}" aria-label="背景色：${label}" title="${label}" aria-pressed="${(node.group || 0) === group}"></button>`).join('')}</div>`}</div>`,
   );
   $('#edit-topic').onclick = () => {
     modal.close();
@@ -843,6 +940,15 @@ function topicActionsDialog() {
     beginInline(selected, 'child');
   };
   if (!root) {
+    $('#vote-topic').onclick = guarded(async () => {
+      modal.close();
+      await voteTopic(1);
+    });
+    if ($('#unvote-topic'))
+      $('#unvote-topic').onclick = guarded(async () => {
+        modal.close();
+        await voteTopic(-1);
+      });
     $('#connect-node').onclick = () => {
       modal.close();
       mapConnectId = selected;
@@ -866,6 +972,14 @@ function topicActionsDialog() {
         })),
     );
   }
+}
+// ② PIN: one more vote (or one less of one's own) for the selected topic.
+async function voteTopic(delta) {
+  if (!editableTeam()) return;
+  if (inlineEdit && !(await commitInline())) return;
+  const node = team().nodes.find((n) => n.id === selected);
+  if (!node) return toast('投票するトピックを選んでから、PINを押してください');
+  await action('vote', { phase: 'cards', target: node.id, delta });
 }
 function updateMapStage() {
   const canvas = $('#mindmap'),
@@ -975,18 +1089,20 @@ function characterAvatar(character, state = 'idle', small = false) {
   return `<span class="mascot-avatar mascot-${pose} ${small ? 'mascot-small' : ''}"><img src="/characters/${character}-${pose}.png" alt="${characterNames[character]}" width="100" height="100"></span>`;
 }
 function adviceScreen() {
-  const selector = tab === 1 ? '[data-node]' : '[data-card]';
+  const selector = tab === TAB.map ? '[data-node]' : '[data-card],[data-deck-card]';
   return {
     visibleTopicIds:
-      tab === 4 || tab === 0
+      tab === TAB.ideas || tab === TAB.talk
         ? undefined
         : [
             ...new Set(
-              $$(selector, $('#step-content')).map((e) => e.dataset.node || e.dataset.card),
+              $$(selector, $('#step-content')).map(
+                (e) => e.dataset.node || e.dataset.card || e.dataset.deckCard,
+              ),
             ),
           ],
     selectedTopicId: selected,
-    ...(tab === 3 ? { discussion: discussionValues() } : {}),
+    ...(tab === TAB.deck ? { discussion: discussionValues() } : {}),
     ...(inlineEdit
       ? { topicDraft: { id: inlineEdit.id, text: inlineEdit.text, isNew: inlineEdit.isNew } }
       : {}),
@@ -1004,7 +1120,8 @@ const quickPrompts = {
     ['gaps', '足りない視点は？', 'いまのトピックに足りない視点を3つ、問いの形で教えて。'],
     ['deepen', '選んだ枝を深掘り', '選択中のトピックを深掘りする子トピックの案を出して。'],
   ],
-  selection: [
+  // ③: choosing the cards, and putting the idea into words.
+  visualization: [
     [
       'deck',
       'デッキ候補を選んで',
@@ -1015,8 +1132,6 @@ const quickPrompts = {
       '票の傾向は？',
       '票が集まったカードの共通点と、そこから見える企画の方向性を教えて。',
     ],
-  ],
-  visualization: [
     [
       'headline',
       '一言で言うと×3案',
@@ -1067,7 +1182,7 @@ function chatActions(m, index) {
   const options = (m.options || [])
     .map(
       (o, i) =>
-        `<li>${o.field === 'topic' ? '' : `<span class="option-field">${esc(optionLabels[o.field] || o.field)}</span>`}<span class="option-value">${esc(o.value)}</span><button type="button" class="option-add" data-adopt="${index}:${i}" title="${o.adopted ? '反映済み' : o.field === 'topic' ? 'マップに追加' : '④に反映'}" aria-label="${esc(o.value)}を${o.field === 'topic' ? 'マップに追加' : '④に反映'}"${disabled(canEdit && !o.adopted)}>${o.adopted ? '✓' : '＋'}</button>${o.reason ? `<small>${esc(o.reason)}</small>` : ''}</li>`,
+        `<li>${o.field === 'topic' ? '' : `<span class="option-field">${esc(optionLabels[o.field] || o.field)}</span>`}<span class="option-value">${esc(o.value)}</span><button type="button" class="option-add" data-adopt="${index}:${i}" title="${o.adopted ? '反映済み' : o.field === 'topic' ? 'マップに追加' : '③に反映'}" aria-label="${esc(o.value)}を${o.field === 'topic' ? 'マップに追加' : '③に反映'}"${disabled(canEdit && !o.adopted)}>${o.adopted ? '✓' : '＋'}</button>${o.reason ? `<small>${esc(o.reason)}</small>` : ''}</li>`,
     )
     .join('');
   const groups = m.groups?.length
@@ -1096,7 +1211,7 @@ const chatContext = () => ({
 });
 const refitMap = () =>
   requestAnimationFrame(() => {
-    if (tab === 1 && ws && $('#mindmap')) mapFit ? fitMap() : updateMapStage();
+    if (tab === TAB.map && ws && $('#mindmap')) mapFit ? fitMap() : updateMapStage();
   });
 function openAdviceChat() {
   if (!ws || !team()) return;
@@ -1109,6 +1224,7 @@ function openAdviceChat() {
   chatOpen = true;
   document.body.classList.add('chat-open');
   chatPane.hidden = false;
+  fitChatPane();
   $('.chat-toggle')?.setAttribute('hidden', '');
   renderAdviceChat(chat);
   refitMap();
@@ -1137,14 +1253,20 @@ function syncAdviceChat() {
 function renderAdviceChat(chat, focus = true) {
   activeAdviceChat = chat;
   const busy = !!chat.busy,
-    name = characterNames[chat.character],
-    listening = !!chatVoiceSession;
-  chatPane.innerHTML = `<section class="character-chat"><div class="chat-heading"><div class="character-picker">${characterAvatar(chat.character, busy ? 'thinking' : 'speaking', true)}<div><span class="eyebrow">${name}</span><h2>AIチャット</h2></div></div><button id="chat-close" class="icon" aria-label="AIチャットを閉じる">×</button></div>
+    listening = !!chatVoiceSession,
+    here = ws?.id === chat.context.wsId,
+    canMake = here && editableTeam();
+  const picture = (m, i) =>
+    m.picture
+      ? `<button type="button" class="chat-picture image-open" data-chat-picture="${i}" aria-label="${esc(pictureLabel(m.picture.kind))}を拡大" title="クリックで拡大"><img src="${talkImageUrl(m.picture.id, m.picture.wsId, m.picture.teamId)}" alt="${esc(pictureLabel(m.picture.kind))}"></button>`
+      : '';
+  chatPane.innerHTML = `<section class="character-chat"><div class="chat-heading"><div class="character-picker">${characterAvatar(chat.character, busy ? 'thinking' : 'speaking', true)}<h2>AIチャット</h2></div><button id="chat-close" class="icon" aria-label="AIチャットを閉じる">×</button></div>
+    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button></div>
     <p class="chat-context">${esc(chat.context.stage)} · ${esc(chat.context.team)}${aiAvailable('questions') ? '' : ' · Genspark 未接続'}</p>
-    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : characterNames[m.character || 'kashi']}</small><p>${esc(m.text)}</p>${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">気になっていることや、いっしょに考えたいことを教えてね。いま開いている画面と①の音声ログを見ながら答えるよ。</p>`}${busy ? `<p class="chat-thinking" role="status">${name}が考えています<span aria-hidden="true">…</span></p>` : ''}</div>
+    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small><p>${esc(m.text)}</p>${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
     <p id="chat-error" class="error" role="alert">${esc(chat.error || '')}</p>
     <div class="quick-prompts" role="group" aria-label="よく使う相談">${(quickPrompts[chat.context.phase] || []).map(([id, label]) => `<button type="button" class="chip" data-quick="${id}"${disabled(!busy)}>${esc(label)}</button>`).join('')}</div>
-    <form id="advice-chat-form"><label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="相談したいことを入力（Ctrl＋Enterで送信）。マイクで話しても入力できます"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button class="primary"${disabled(!busy)}>${busy ? '考え中…' : '送信 ↗'}</button></div></form></section>`;
+    <form id="advice-chat-form"><label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="ご相談・ご依頼を入力してください（Ctrl＋Enterで送信）。マイクで話しても入力できます"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between chat-send-row"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button type="submit" id="chat-send" class="primary"${disabled(!busy)}>${busy ? '処理中…' : '送信 ↗'}</button></div></form></section>`;
   $('#chat-close').onclick = closeAdviceChat;
   $('#advice-question').oninput = (e) => (chat.draft = e.target.value);
   $('#advice-question').onkeydown = (e) => {
@@ -1154,6 +1276,14 @@ function renderAdviceChat(chat, focus = true) {
     }
   };
   $('#chat-voice').onclick = guarded(() => chatVoice(chat));
+  $('#chat-graphic').onclick = guarded(() => chatPicture(chat, 'graphic', 'グラレコを作成してください。'));
+  $$('[data-chat-picture]', chatPane).forEach(
+    (b) =>
+      (b.onclick = () => {
+        const p = chat.messages[Number(b.dataset.chatPicture)]?.picture;
+        if (p) showRecordPicture(p.id, p.kind, p.wsId, p.teamId);
+      }),
+  );
   $$('[data-quick]', chatPane).forEach(
     (b) =>
       (b.onclick = () => {
@@ -1195,8 +1325,12 @@ function renderAdviceChat(chat, focus = true) {
     e.preventDefault();
     if (chat.busy) return;
     stopChatVoice();
-    const question = chat.draft.trim();
+    // The field itself is read too: some keyboards (dictation, predictive text) put words
+    // in without telling the page.
+    const question = ($('#advice-question')?.value || chat.draft).trim();
     if (!question) return $('#advice-question').focus();
+    // A request for a picture is made as a picture, not answered in words.
+    if (pictureRequest(question)) return chatPicture(chat, graphicRequest(question) ? 'graphic' : 'chat', question);
     const intent = chat.intent || undefined;
     chat.intent = null;
     // Re-read the board so the answer uses the step and the screen shown right now.
@@ -1208,6 +1342,7 @@ function renderAdviceChat(chat, focus = true) {
     chat.messages.push({ role: 'user', text: question });
     chat.draft = '';
     chat.busy = true;
+    chat.busyLabel = '';
     chat.error = '';
     renderAdviceChat(chat, false);
     try {
@@ -1244,8 +1379,92 @@ function renderAdviceChat(chat, focus = true) {
   });
   const log = $('#chat-log');
   log.scrollTop = log.scrollHeight;
+  fitChatPane();
   if (focus && !busy && !listening) $('#advice-question').focus();
 }
+// 「〜の画像を作成して」「イラストにして」「〜の絵を描いて」: the chat makes a picture.
+const pictureRequest = (q) =>
+  /(画像|イラスト|絵|図解|ポスター|ロゴ|スケッチ|アイコン|バナー|イメージ図|ビジュアル|グラレコ|グラフィックレコーディング)[^。\n]{0,16}(生成|作成|作って|つくって|作り|制作|描いて|描き|出力|にして|化して)|(描いて|イラスト化|画像化|図解して|ビジュアル化して)/.test(
+    q,
+  );
+const graphicRequest = (q) => /グラレコ|グラフィックレコーディング/.test(q);
+// Make a グラレコ or a picture of what was asked for, and put it at the end of the ① record.
+async function chatPicture(chat, kind, question) {
+  if (chat.busy) return;
+  stopChatVoice();
+  const name = kind === 'graphic' ? 'グラレコ' : '画像';
+  chat.messages.push({ role: 'user', text: question });
+  if (chat.draft.trim() === question || $('#advice-question')?.value.trim() === question) chat.draft = '';
+  chat.busy = true;
+  chat.busyLabel = `${name}を作成しています（1〜3分ほどかかります）`;
+  chat.error = '';
+  renderAdviceChat(chat, false);
+  const origin = chat.context;
+  let claimed = false;
+  try {
+    if (!aiAvailable('image'))
+      throw Error('AI接続が未設定です。管理者が設定画面の「Gensparkに再接続」から接続してください。');
+    if (generationBusy) throw Error('ほかの作成が終わってから、もう一度お試しください。');
+    generationBusy = claimed = true;
+    // What is being typed in the record or the outline is part of the material.
+    if (ws?.id === origin.wsId && teamId === origin.teamId) await saveTypedText();
+    const p = await api(`/api/workshops/${origin.wsId}/ai`, {
+      task: 'image',
+      teamId: origin.teamId,
+      kind,
+      ...(kind === 'chat' ? { prompt: question } : {}),
+    });
+    let converted = {};
+    if (typeof p.result.pngBase64 !== 'string') {
+      if (typeof p.result.imageBase64 !== 'string' || !['image/jpeg', 'image/webp'].includes(p.result.mime))
+        throw Error('画像が返りませんでした。もう一度お試しください。');
+      const img = new Image();
+      img.src = `data:${p.result.mime};base64,${p.result.imageBase64}`;
+      converted = { pngBase64: await pngFromImage(img) };
+    }
+    const result = await api(`/api/workshops/${origin.wsId}/apply`, { proposal: p.proposal, ...converted });
+    if (ws?.id === origin.wsId) {
+      // Text being typed stays; the banner offers the newer record.
+      if (editing || inlineEdit) {
+        pending = result;
+        showPending();
+      } else {
+        ws = result;
+        renderKeeping();
+      }
+    }
+    chat.messages.push({
+      role: 'assistant',
+      text: `${name}を作成し、①「ワイガヤ（発散）」のディスカッションの記録の末尾に追加しました。画像をクリックすると拡大します。`,
+      character: chat.character,
+      picture: result.addedPicture
+        ? { ...result.addedPicture, wsId: origin.wsId, teamId: origin.teamId }
+        : null,
+    });
+    chat.messages = chat.messages.slice(-30);
+  } catch (err) {
+    chat.error = err.message;
+    chat.messages.pop();
+    if (kind === 'chat') chat.draft = question;
+  } finally {
+    if (claimed) generationBusy = false;
+    chat.busy = false;
+    chat.busyLabel = '';
+    if (activeAdviceChat === chat && chatOpen) renderAdviceChat(chat);
+  }
+}
+// iPad: the on-screen keyboard covers the bottom of the page, where 「送信」 is, and Enter
+// only starts a new line, so a message could not be sent. The pane follows the part of the
+// screen that is really visible (above the keyboard).
+function fitChatPane() {
+  const view = window.visualViewport;
+  if (!view || chatPane.hidden) return;
+  chatPane.style.top = `${Math.max(0, view.offsetTop)}px`;
+  chatPane.style.bottom = 'auto';
+  chatPane.style.height = `${view.height}px`;
+}
+window.visualViewport?.addEventListener('resize', fitChatPane);
+window.visualViewport?.addEventListener('scroll', fitChatPane);
 // Voice input for the chat: the browser's own speech recognition (free, as you speak); where
 // the browser has none, a short recording is turned into text by Genspark.
 function stopChatVoice() {
@@ -1357,62 +1576,29 @@ function aiStatus(task) {
     ? `接続先: ${me.ai.approved.find((p) => p.id === me.ai.provider).label} / ${me.ai.model || '無料・低コストを自動選択'}`
     : 'AI接続・社内認可は未設定です。キーボードで入力できます。';
 }
-function timerView(phase, anyone = false) {
-  const mine = ws.votes[phase].mine,
-    used = Object.values(mine).reduce((a, b) => a + b, 0);
-  return `<div class="toolbar"><div class="budget">残り <strong>${ws.budgets[phase] - used}</strong> / ${ws.budgets[phase]} 票 <span class="muted">同じ案に複数投票・取消ができます</span></div><div class="timer"><div><small>VOTING TIME</small><div class="clock" data-clock="${phase}">03:00</div></div>${me.admin || anyone ? `<button data-timer="${phase}" class="primary"${disabled(writable())}>開始 / 再開</button><button data-stop="${phase}" class="text-button"${disabled(writable())}>締切</button>` : '<span class="muted">管理者が開始します</span>'}</div></div>`;
-}
-function votingOpen(phase) {
-  return (
-    writable() &&
-    ws.timers[phase] &&
-    !ws.timers[phase].closed &&
-    ws.timers[phase].endsAt > Date.now()
-  );
-}
-function votingIcon() {
-  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m8 3 9 5-4 7-9-5 4-7ZM4 13H2v8h20v-8h-5M8 13h8"/><path d="m9 7 2 3 4-1"/></svg>';
-}
-function compactVotingContents() {
-  const open = votingOpen('cards'),
-    used = Object.values(ws.votes.cards.mine).reduce((a, b) => a + b, 0);
-  return `<button class="toolbar-icon ${open ? 'voting-active' : ''}" ${open ? 'data-stop' : 'data-timer'}="cards" aria-label="${open ? 'カード投票を締め切る' : 'カード投票を開始'}" aria-pressed="${!!open}" title="${open ? 'カード投票を締め切る' : 'カード投票を開始'}"${disabled((me.admin && writable()) || editableTeam())}>${votingIcon()}</button><span class="vote-budget" title="残りの票 / 持ち票">${ws.budgets.cards - used}/${ws.budgets.cards}</span><span class="vote-clock" data-clock="cards"></span>`;
-}
-function compactVoting() {
-  return `<div class="compact-voting">${compactVotingContents()}</div>`;
-}
-function cardVoteButtons(n) {
-  if (!votingOpen('cards') || !editableTeam()) return '';
-  const mine = ws.votes.cards.mine[n.id] || 0,
-    used = Object.values(ws.votes.cards.mine).reduce((a, b) => a + b, 0);
-  return `${mine > 0 ? `<button class="vote-minus" data-vote="cards" data-target="${n.id}" data-delta="-1" aria-label="${esc(n.text)}の自分の投票を取り消す" title="自分の${mine}票から1票を取り消す">−</button>` : ''}<button class="vote-plus" data-vote="cards" data-target="${n.id}" data-delta="1" aria-label="${esc(n.text)}に投票する" title="1票を投じる"${disabled(used < ws.budgets.cards)}>＋</button>`;
-}
 function topicVoteContents(n) {
-  const total = ws.votes.cards.totals[n.id] || 0;
-  return `${total > 0 ? `<span class="topic-total" aria-label="${total}票">${total}</span>` : ''}${cardVoteButtons(n)}`;
+  const total = ws.votes.cards.totals[n.id] || 0,
+    mine = ws.votes.cards.mine[n.id] || 0;
+  return total > 0
+    ? `<span class="topic-total" aria-label="${total}票" title="${total}票${mine ? `（うち自分 ${mine}票）` : ''}">${total}</span>`
+    : '';
 }
 function refreshVotingUI(force = false) {
   if (!ws || !team() || pointerDragging) return;
-  $('#mindmap')?.classList.toggle('map-voting-active', !!votingOpen('cards'));
-  const key = `${ws.id}/${teamId}/${tab}/${ws.revision}/${!!votingOpen('cards')}/${editableTeam()}`;
+  const key = `${ws.id}/${teamId}/${tab}/${ws.revision}/${editableTeam()}`;
   if (!force && key === voteUiKey) return;
   voteUiKey = key;
-  $$('.compact-voting').forEach((el) => {
-    el.innerHTML = compactVotingContents();
-  });
-  $$('[data-vote-bar]').forEach((el) => {
-    el.innerHTML = timerView('cards', true);
-  });
   $$('[data-topic-votes]').forEach((el) => {
     const n = team().nodes.find((n) => n.id === el.dataset.topicVotes);
     if (n) el.innerHTML = topicVoteContents(n);
   });
-  $$('[data-card-votes]').forEach((el) => {
-    const n = team().nodes.find((n) => n.id === el.dataset.cardVotes);
-    if (n) el.innerHTML = cardVoteButtons(n);
-  });
-  bindVoting();
-  if (tab === 1) requestAnimationFrame(() => (mapFit ? fitMap() : updateMapStage()));
+  refreshPin();
+  if (tab === TAB.map) requestAnimationFrame(() => (mapFit ? fitMap() : updateMapStage()));
+}
+// The −1 next to PIN shows only when the selected topic has a vote of one's own.
+function refreshPin() {
+  const undo = $('#unpin-fab');
+  if (undo) undo.hidden = !(ws.votes.cards.mine[selected] > 0);
 }
 function mapShape(w) {
   const t = w.teams[teamId];
@@ -1448,30 +1634,57 @@ function bindVoting() {
         }
       })),
   );
-  $$('[data-timer]').forEach(
-    (b) => (b.onclick = guarded(() => action('timer', { phase: b.dataset.timer, teamId }))),
-  );
-  $$('[data-stop]').forEach(
-    (b) =>
-      (b.onclick = guarded(() => action('timer', { phase: b.dataset.stop, stop: true, teamId }))),
-  );
 }
-function sticky(n, deck = false) {
+function sticky(n) {
   const total = ws.votes.cards.totals[n.id] || 0;
-  return `<article class="sticky g${n.group}"${deck && editableTeam() ? ' draggable="true"' : ''} data-card="${n.id}"><span class="badge" aria-label="${total}票">${total}</span><p>${esc(n.text)}</p>${deck ? `<div class="sticky-votes"><button class="plus" data-add-deck="${n.id}" aria-label="デッキへ追加"${disabled(editableTeam() && !team().deck.includes(n.id) && team().deck.length < 5)}>＋</button></div>` : `<div class="sticky-votes card-vote-controls" data-card-votes="${n.id}">${cardVoteButtons(n)}</div>`}</article>`;
+  return `<article class="sticky g${n.group}"${editableTeam() ? ' draggable="true"' : ''} data-card="${n.id}"><span class="badge" aria-label="${total}票">${total}</span><p>${esc(n.text)}</p><div class="sticky-votes"><button class="plus" data-add-deck="${n.id}" aria-label="デッキへ追加"${disabled(editableTeam() && !team().deck.includes(n.id) && team().deck.length < 5)}>＋</button></div></article>`;
 }
-function cardView(deck) {
+function cardView() {
   const nodes = team().nodes.filter(
-    (n) => (ws.votes.cards.totals[n.id] || 0) > 0 && !(deck && team().deck.includes(n.id)),
+    (n) => (ws.votes.cards.totals[n.id] || 0) > 0 && !team().deck.includes(n.id),
   );
-  const sorted = deck || cardSorts.get(adviceKey());
-  if (sorted)
-    nodes.sort(
-      (a, b) =>
-        (ws.votes.cards.totals[b.id] || 0) - (ws.votes.cards.totals[a.id] || 0) ||
-        team().nodes.indexOf(a) - team().nodes.indexOf(b),
-    );
-  return `<div class="panel narrowed-cards"><div class="panel-title"><h3>絞込み済みカード <span class="muted">${nodes.length}</span></h3><div class="row">${deck ? '' : compactVoting() + `<button id="sort-cards" class="toolbar-icon" aria-label="${sorted ? 'マップの順番に戻す' : '得票数の多い順に並べる'}" aria-pressed="${!!sorted}" title="${sorted ? 'マップの順番に戻す' : '得票数の多い順に並べる'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16M4 10h11M4 15h6M18 11v10m-3-3 3 3 3-3"/></svg></button>`}</div></div>${nodes.length ? `<div class="sticky-grid">${nodes.map((n) => sticky(n, deck)).join('')}</div>` : '<div class="empty">絞込み済みカードはありません</div>'}</div>`;
+  nodes.sort(
+    (a, b) =>
+      (ws.votes.cards.totals[b.id] || 0) - (ws.votes.cards.totals[a.id] || 0) ||
+      team().nodes.indexOf(a) - team().nodes.indexOf(b),
+  );
+  return foldSection(
+    'cards',
+    `絞込み済みカード <span class="muted">${nodes.length}</span>`,
+    '',
+    nodes.length
+      ? `<div class="sticky-grid">${nodes.map((n) => sticky(n)).join('')}</div>`
+      : '<div class="empty">絞込み済みカードはありません。②のマインドマップで、トピックを選んで「PIN」を押すと、ここに並びます。</div>',
+    'narrowed-cards',
+  );
+}
+// ③: 「▼」 folds a section away (「▶」), and it stays folded for this team in this browser.
+let foldedSections = new Set();
+try {
+  foldedSections = new Set(JSON.parse(localStorage.getItem('workshop-folded') || '[]'));
+} catch {}
+const foldKey = (name) => `${adviceKey()}/${name}`;
+function foldSection(name, title, actions, body, extraClass = '') {
+  const closed = foldedSections.has(foldKey(name));
+  return `<section class="panel fold-section ${extraClass}" data-fold="${name}"><div class="panel-title fold-title"><button type="button" class="fold-toggle" data-fold-toggle="${name}" aria-expanded="${!closed}"><span class="fold-mark" aria-hidden="true">${closed ? '▶' : '▼'}</span><h3>${title}</h3></button>${actions}</div><div class="fold-body"${closed ? ' hidden' : ''}>${body}</div></section>`;
+}
+function bindFolds() {
+  $$('[data-fold-toggle]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const key = foldKey(b.dataset.foldToggle),
+          closed = !foldedSections.has(key);
+        closed ? foldedSections.add(key) : foldedSections.delete(key);
+        try {
+          localStorage.setItem('workshop-folded', JSON.stringify([...foldedSections].slice(-200)));
+        } catch {}
+        // In place: what is being typed in the section stays.
+        const section = b.closest('[data-fold]');
+        $('.fold-body', section).hidden = closed;
+        $('.fold-mark', section).textContent = closed ? '▶' : '▼';
+        b.setAttribute('aria-expanded', String(!closed));
+      }),
+  );
 }
 
 function deckPositions() {
@@ -1501,12 +1714,51 @@ function deckHistory(canEdit) {
   const t = team(),
     ideas = t.ideas || [],
     chips = ideas.map((idea, i) => {
-      const active = idea.id === t.activeIdeaId;
-      return `<button type="button" class="deck-chip${active ? ' active' : ''}" data-deck-idea="${idea.id}" aria-pressed="${active}" title="${esc(idea.title || 'デッキ＃' + (i + 1))}"${disabled(canEdit || active)}>${deckIcon()}デッキ＃${i + 1}</button>`;
+      const active = idea.id === t.activeIdeaId,
+        name = deckName(t, idea, i);
+      return active
+        ? `<button type="button" class="deck-chip active" data-rename-deck="${idea.id}" aria-current="true" title="${canEdit ? 'クリックして名前を変更' : esc(name)}"${disabled(canEdit)}>${deckIcon()}<span>${esc(name)}</span></button>`
+        : `<button type="button" class="deck-chip" data-deck-idea="${idea.id}" aria-pressed="false" title="${esc(idea.title || name)}（クリックで切り替え）"${disabled(canEdit)}>${deckIcon()}<span>${esc(name)}</span></button>`;
     });
   if (!ideas.some((i) => i.id === t.activeIdeaId))
-    chips.push(`<span class="deck-chip active" aria-current="true" title="編集中のデッキ">${deckIcon()}デッキ＃${ideas.length + 1}</span>`);
-  return `<div class="deck-history" role="group" aria-label="デッキの切り替え">${chips.join('')}<button type="button" id="new-deck" class="toolbar-icon" aria-label="新しいデッキにする" title="新しいデッキにする（今のデッキは保存して戻れます）"${disabled(canEdit)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button></div>`;
+    chips.push(
+      `<button type="button" class="deck-chip active" data-rename-deck="" aria-current="true" title="${canEdit ? '編集中のデッキ（クリックして名前を変更）' : '編集中のデッキ'}"${disabled(canEdit)}>${deckIcon()}<span>${esc(deckName(t, null, ideas.length))}</span></button>`,
+    );
+  return `<div class="deck-history" role="group" aria-label="デッキの切り替え">${chips.join('')}<button type="button" id="new-deck" class="deck-add" aria-label="新しいデッキを追加" title="新しいデッキを追加（今のデッキは保存して、いつでも戻れます）"${disabled(canEdit)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="8" width="11" height="13" rx="2"/><path d="M6.5 8V5.5a2 2 0 0 1 2-2H16a2 2 0 0 1 2 2V12"/><path d="M19 15v6M16 18h6"/></svg><span>デッキを追加</span></button></div>`;
+}
+// A deck is "デッキ＃n" until it is given a name. The deck being edited may have a name that
+// is not saved with it yet (team.deckName).
+function deckName(t, idea, index) {
+  const own = idea && idea.id === t.activeIdeaId ? (t.deckName ?? idea.name) : idea ? idea.name : t.deckName;
+  return own || `デッキ＃${index + 1}`;
+}
+function activeDeckName(t = team()) {
+  const ideas = t.ideas || [],
+    at = ideas.findIndex((i) => i.id === t.activeIdeaId);
+  return deckName(t, at >= 0 ? ideas[at] : null, at >= 0 ? at : ideas.length);
+}
+function renameDeckDialog(ideaId) {
+  if (!editableTeam()) return;
+  const t = team(),
+    ideas = t.ideas || [],
+    at = ideaId ? ideas.findIndex((i) => i.id === ideaId) : -1,
+    index = at >= 0 ? at : ideas.length,
+    current = deckName(t, at >= 0 ? ideas[at] : null, index),
+    standard = `デッキ＃${index + 1}`;
+  openDialog(
+    `<h2>デッキの名前を変更</h2><form id="deck-name-form"><label for="deck-name">デッキの名前</label><input id="deck-name" maxlength="40" value="${esc(current === standard ? '' : current)}" placeholder="${standard}"><p class="muted">空欄にすると「${standard}」に戻ります。</p><button class="primary section-actions">名前を保存</button></form>`,
+  );
+  const input = $('#deck-name');
+  input.focus();
+  input.select();
+  $('#deck-name-form').onsubmit = guarded(async (e) => {
+    e.preventDefault();
+    // What is being typed in the outline is saved first, so the redraw does not lose it.
+    if (editing) await action('discussion', { teamId, ...typedChanges() });
+    await action('renameDeck', { teamId, ...(ideaId ? { ideaId } : {}), name: input.value.trim() });
+    modal.close();
+    toast('デッキの名前を変更しました');
+  });
 }
 const scaleClass = () =>
   `text-scale-${[100, 115, 130, 150].includes(ws.textScale) ? ws.textScale : 115}`;
@@ -1516,31 +1768,169 @@ function talkView() {
   const d = team().discussion,
     canEdit = editableTeam(),
     on = !!talk;
-  return `<div class="deck-discussion talk-view ${scaleClass()}"><div class="panel talk-panel"><form id="talk-form"><div class="row between discussion-heading"><h3>ディスカッションの記録</h3><div class="row talk-controls">${SpeechRec && aiAvailable('transcribe') ? `<label class="talk-engine" for="talk-engine">文字起こし</label><select id="talk-engine"${on ? ' disabled' : ''}><option value="browser"${talkEngine() === 'browser' ? ' selected' : ''}>ブラウザー（無料）</option><option value="genspark"${talkEngine() === 'genspark' ? ' selected' : ''}>Genspark（句読点あり・クレジット使用）</option></select>` : ''}<button type="button" id="record-discussion" class="${on ? 'is-recording' : ''}" aria-pressed="${on}"${disabled(canEdit)}>${micIcon()} ${on ? '録音を停止' : '録音開始'}</button>${graphicButton(canEdit)}</div></div><div id="audio-status">${talkStatus()}</div>
-  <textarea id="transcript" data-draft="transcript" class="transcript" maxlength="100000" placeholder="「録音開始」を押すと、停止するまで話した内容が文字になって、ここにたまっていきます。②〜⑤でAIが議論を整理するときの材料になります。キーボードで入力・修正もできます。"${disabled(canEdit)}>${esc(d.transcript)}</textarea>
-  <div class="row between"><span class="save-hint">${talkEngine() === 'browser' ? '録音がONの間は、話したそばから文字にして自動で保存します（無料。ほかのタブに移っても続きます）' : '録音がONの間は、約１分ごとに文字にして自動で保存します（Gensparkのクレジットを使います。ほかのタブに移っても続きます）'}</span></div>${talkEngine() === 'genspark' ? `<p class="muted">${aiStatus('transcribe')}</p>` : ''}</form>${graphicPanel()}</div></div>`;
+  return `<div class="deck-discussion talk-view ${scaleClass()}"><div class="panel talk-panel"><form id="talk-form"><div class="row between discussion-heading"><h3>ディスカッションの記録</h3><div class="row talk-controls">${SpeechRec && aiAvailable('transcribe') ? `<label class="talk-engine" for="talk-engine">文字起こし</label><select id="talk-engine"${on ? ' disabled' : ''}><option value="browser"${talkEngine() === 'browser' ? ' selected' : ''}>ブラウザー（無料）</option><option value="genspark"${talkEngine() === 'genspark' ? ' selected' : ''}>Genspark（句読点あり・クレジット使用）</option></select>` : ''}<button type="button" id="add-record-picture" class="text-button" title="画像を記録の末尾に追加します（記録の上で貼り付け（Ctrl＋V）もできます）"${disabled(canEdit)}>＋ 画像を追加</button><input type="file" id="record-picture-file" accept="image/*" hidden><button type="button" id="record-discussion" class="${on ? 'is-recording' : ''}" aria-pressed="${on}"${disabled(canEdit)}>${micIcon()} ${on ? '録音を停止' : '録音開始'}</button></div></div><div id="audio-status">${talkStatus()}</div>
+  <textarea id="transcript" data-draft="transcript" maxlength="100000" hidden${disabled(canEdit)}>${esc(d.transcript)}</textarea>
+  <div id="record" class="record transcript" role="group" aria-label="ディスカッションの記録"></div>
+  <div class="row between"><span class="save-hint">${talkEngine() === 'browser' ? '録音がONの間は、話したそばから文字にして自動で保存します（無料。ほかのタブに移っても続きます）。文章や画像は、あとから修正・削除できます' : '録音がONの間は、約１分ごとに文字にして自動で保存します（Gensparkのクレジットを使います。ほかのタブに移っても続きます）。文章や画像は、あとから修正・削除できます'}</span></div>${talkEngine() === 'genspark' ? `<p class="muted">${aiStatus('transcribe')}</p>` : ''}</form></div></div>`;
 }
-// グラレコ: one picture of the meeting, made from the ① voice log and the ② mind map.
-const graphicUrl = (t = team()) =>
-  `/api/workshops/${encodeURIComponent(ws.id)}/graphic?team=${encodeURIComponent(t.id)}&v=${encodeURIComponent(t.graphic.key)}`;
-function graphicButton(canEdit) {
-  return `<button type="button" data-ai="image" data-kind="graphic" class="graphic-button" title="音声記録とマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作ります"${disabled(canEdit)}>🖍 グラレコを作成</button>${team().graphic ? '<button type="button" class="text-button" data-show-graphic>グラレコを見る</button>' : ''}`;
+// ① The record on the screen: its text in fields that can be edited, and its pictures between
+// them. The hidden #transcript holds the whole record (pictures as their lines); the fields
+// are drawn from it, and what is typed in them is written back to it.
+const recordHint =
+  '「録音開始」を押すと、停止するまで話した内容が文字になって、ここにたまっていきます。キーボードで入力・修正もできます。画像は、貼り付け（Ctrl＋V）か「＋ 画像を追加」で入れられます。AIチャットで作ったグラレコや画像、③で作った模擬プレス・ペーパープロトも、この記録の末尾に入ります。';
+const talkImageUrl = (id, wsId = ws.id, team_ = teamId) =>
+  `/api/workshops/${encodeURIComponent(wsId)}/talk-image?team=${encodeURIComponent(team_)}&image=${encodeURIComponent(id)}&v=${encodeURIComponent(id)}`;
+const pictureLabel = (kind) => (kind === '画像' ? '貼り付けた画像' : kind);
+function renderRecord() {
+  const box = $('#record'),
+    source = $('#transcript');
+  if (!box || !source) return;
+  const canEdit = editableTeam(),
+    active = document.activeElement,
+    focusId = active && box.contains(active) ? active.id : '',
+    caret =
+      focusId && typeof active.selectionStart === 'number'
+        ? [active.selectionStart, active.selectionEnd]
+        : null,
+    parts = recordParts(source.value);
+  // There is always a place to type at the end.
+  if (!parts.length || parts.at(-1).id) parts.push({ text: '' });
+  let n = 0;
+  box.innerHTML = parts
+    .map((p, i) =>
+      p.id
+        ? `<figure class="record-picture" data-picture="${p.id}" data-kind="${p.kind}"><button type="button" class="image-open" data-show-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を拡大" title="クリックで拡大"><img src="${talkImageUrl(p.id)}" alt="${pictureLabel(p.kind)}" loading="lazy"></button><figcaption><span>${pictureLabel(p.kind)}</span>${canEdit ? `<button type="button" class="text-button danger" data-remove-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を削除">削除</button>` : ''}</figcaption></figure>`
+        : `<textarea id="record-text-${n++}" class="record-text" data-record-text rows="1" aria-label="記録の文章"${i === parts.length - 1 && parts.length === 1 && !p.text ? ` placeholder="${recordHint}"` : ''}${disabled(canEdit)}>${esc(p.text)}</textarea>`,
+    )
+    .join('');
+  $$('[data-record-text]', box).forEach((el) => {
+    el.oninput = () => {
+      sizeRecordText(el);
+      source.value = composeRecord();
+      source.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    el.onchange = guarded(saveTranscript);
+  });
+  $$('[data-show-picture]', box).forEach(
+    (b) =>
+      (b.onclick = () =>
+        showRecordPicture(b.dataset.showPicture, b.closest('[data-kind]').dataset.kind)),
+  );
+  $$('[data-remove-picture]', box).forEach(
+    (b) => (b.onclick = guarded(() => removeRecordPicture(b.dataset.removePicture))),
+  );
+  // A picture changes the height of the record when it has loaded.
+  $$('img', box).forEach((img) =>
+    img.addEventListener('load', () => talk && (box.scrollTop = box.scrollHeight), { once: true }),
+  );
+  $$('[data-record-text]', box).forEach(sizeRecordText);
+  const next = focusId && document.getElementById(focusId);
+  if (next) {
+    next.focus({ preventScroll: true });
+    if (caret)
+      try {
+        next.setSelectionRange(...caret);
+      } catch {}
+  }
 }
-function graphicPanel() {
-  const t = team();
-  if (!t.graphic) return '';
-  return `<div class="graphic-panel"><div class="row between"><h3>グラフィックレコーディング</h3><a class="text-button" href="${graphicUrl(t)}" download="graphic-recording.png">画像を保存 ↓</a></div><button type="button" class="image-open" data-show-graphic aria-label="グラフィックレコーディングを拡大"><img src="${graphicUrl(t)}" alt="グラフィックレコーディング"></button></div>`;
+function sizeRecordText(el) {
+  el.style.height = 'auto';
+  if (el.scrollHeight) el.style.height = `${el.scrollHeight + 2}px`;
 }
-function showGraphic() {
-  const t = team();
-  if (!t?.graphic) return;
+window.addEventListener('resize', () => $$('[data-record-text]').forEach(sizeRecordText));
+function composeRecord() {
+  const out = [];
+  for (const el of $('#record')?.children || [])
+    if (el.matches('[data-record-text]')) {
+      const value = el.value.replace(/^\n+|\n+$/g, '');
+      if (value.trim()) out.push(value);
+    } else if (el.dataset.picture) out.push(pictureMark(el.dataset.kind, el.dataset.picture));
+  return out.join('\n');
+}
+function showRecordPicture(id, kind, wsId = ws.id, team_ = teamId) {
+  const url = talkImageUrl(id, wsId, team_);
   openDialog(
-    `<h2>グラフィックレコーディング · ${esc(t.name)}</h2><img class="image-large" src="${graphicUrl(t)}" alt="グラフィックレコーディング"><div class="row section-actions"><a class="text-button" href="${graphicUrl(t)}" download="graphic-recording.png">画像を保存 ↓</a></div>`,
+    `<h2>${esc(pictureLabel(kind))}</h2><img class="image-large" src="${url}" alt="${esc(pictureLabel(kind))}"><div class="row section-actions"><a class="text-button" href="${url}" download="${esc(kind)}.png">画像を保存 ↓</a></div>`,
   );
 }
+async function removeRecordPicture(id) {
+  const source = $('#transcript');
+  if (!source || !editableTeam()) return;
+  if (!confirm('この画像を記録から削除しますか？')) return;
+  const activeWs = ws.id,
+    key = `${ws.id}/${teamId}/${TAB.talk}`;
+  const result = await api(`/api/workshops/${ws.id}/action`, {
+    action: 'discussion',
+    payload: {
+      teamId,
+      // What is being typed is saved with it.
+      transcript: source.value
+        .split('\n')
+        .filter((line) => pictureLine.exec(line.trim())?.[2] !== id)
+        .join('\n'),
+      transcriptBase: source.defaultValue,
+    },
+    revision: ws.revision,
+    requestId: crypto.randomUUID(),
+  });
+  if (ws?.id !== activeWs) return;
+  ws = result;
+  pending = null;
+  forgetDraft(key);
+  editing = false;
+  render();
+  toast('画像を記録から削除しました');
+}
+// A picture for the record or the map is made smaller first (at most 1600 px, JPEG), so a
+// screenshot or a photo does not weigh the workshop down.
+async function shrinkPicture(file) {
+  const url = URL.createObjectURL(file),
+    img = new Image();
+  try {
+    await new Promise((ok, ng) => {
+      img.onload = ok;
+      img.onerror = () => ng(Error('この画像は読み込めませんでした'));
+      img.src = url;
+    });
+    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)),
+      canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return {
+      image: canvas.toDataURL('image/jpeg', 0.85).split(',')[1],
+      width: canvas.width,
+      height: canvas.height,
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+// ① A pasted or chosen picture goes to the end of the record.
+async function addRecordPicture(file) {
+  if (!editableTeam()) return;
+  const activeWs = ws.id,
+    activeTeam = teamId,
+    picture = await shrinkPicture(file);
+  // Text being typed is saved first, so the picture comes after it.
+  await saveTranscript();
+  const result = await api(`/api/workshops/${activeWs}/talk-image`, { teamId: activeTeam, ...picture });
+  if (ws?.id !== activeWs || teamId !== activeTeam) return;
+  ws = result;
+  pending = null;
+  if (!editing) forgetDraft(`${ws.id}/${teamId}/${TAB.talk}`);
+  render();
+  const box = $('#record');
+  if (box) box.scrollTop = box.scrollHeight;
+  toast('画像を記録の末尾に追加しました');
+}
+
 function deckPanel(canEdit) {
   const t = team();
-  return `<div class="panel casino-deck"><div class="panel-title"><h3>アイデアのデッキ <span class="muted">${t.deck.length} / 5 枚</span></h3>${deckHistory(canEdit)}</div><div class="deck" id="deck">${Array.from(
+  return `<div class="panel casino-deck"><div class="panel-title"><h3>アイデアデッキ <span class="muted">${t.deck.length} / 5 枚</span></h3>${deckHistory(canEdit)}</div><div class="deck" id="deck">${Array.from(
     { length: 5 },
     (_, i) => {
       const n = t.nodes.find((n) => n.id === deckPositions()[i]);
@@ -1550,7 +1940,30 @@ function deckPanel(canEdit) {
 }
 // ③ カードで議論深耕: the five-card deck, and below it the cards that got votes in ②.
 function cardDeckView() {
-  return `<div class="deck-workspace">${deckPanel(editableTeam())}${cardView(true)}</div>`;
+  const t = team(),
+    d = t.discussion,
+    canEdit = editableTeam();
+  const field = (key, label, max, placeholder = '') =>
+    `<div class="outline-field"><label for="${key}">${label}</label><input id="${key}" data-draft="${key}" maxlength="${max}" value="${esc(d[key] || '')}" placeholder="${placeholder}"${disabled(canEdit)}></div>`;
+  const overview = `${field('headline', '一言で言うと', 100, '企画の価値を一言で')}
+  <div class="outline-row">${field('who', 'Who', 40, '誰に')}${field('what', 'What', 40, 'どんな価値を提供するか')}${field('how', 'How', 120, 'どうやって実現するか')}</div>
+  <fieldset class="features"><legend>３つの特長</legend><div class="outline-row">${[0, 1, 2].map((i) => `<div><label class="sr-only" for="feature-${i}">特長${i + 1}</label><textarea id="feature-${i}" data-draft="feature-${i}" class="feature-line" rows="2" maxlength="200" placeholder="${i + 1}．特長を１行の文章で"${disabled(canEdit)}>${esc(d.features?.[i] || '')}</textarea></div>`).join('')}</div></fieldset>
+  <p class="save-hint">入力した内容は自動で保存します。作成した模擬プレスとペーパープロトは、この下と、①のディスカッションの記録の末尾に入ります。</p>
+  <section class="press-panel" id="press-panel">${pressPaper(d)}<details class="press-edit"${pressEditOpen ? ' open' : ''}><summary>模擬プレスの原稿を修正する</summary><textarea id="pressRelease" data-draft="pressRelease" class="press-release" maxlength="3000" placeholder="生成した原稿がここに入ります。確認・修正できます"${disabled(canEdit)}>${esc(d.pressRelease || '')}</textarea><p class="muted">【タイトル】【リード見出し】【リード】【記事】ラベル｜小見出し【ポイント】の行で紙面の場所が決まります。この欄を閉じると、修正が上の紙面に反映されます。</p></details></section>
+  ${
+    t.image
+      ? `<figure class="proto-figure" id="proto-figure"><button type="button" class="image-open" data-image="${esc(t.id)}" aria-label="ペーパープロトタイプを拡大" title="クリックで拡大"><img src="${teamImageUrl(t)}" alt="ペーパープロトタイプ"></button><figcaption>ペーパープロトタイプ（${esc(activeDeckName(t))}）· ④で各班の案と見比べて投票できます</figcaption></figure>`
+      : '<p class="muted proto-empty">「ペーパープロト作成」を押すと、概要と模擬プレスの内容を１枚の画像にして、ここに入れます。</p>'
+  }`;
+  const actions = `<div class="row fold-actions"><button type="button" data-ai="summarize" class="primary" title="選んだカードと①の記録から、一言で言うと・Who・What・How・３つの特長を書き出します"${disabled(canEdit)}>✧ 自動生成</button><button type="button" data-ai="pressRelease" class="primary generate-button press-button" title="アイデアの概要と選んだカードを中心に、模擬プレスリリースを作ります"${disabled(canEdit)}>模擬プレスの作成</button><button type="button" data-ai="image" class="visualize-button generate-button" title="アイデアの概要と選んだカードを中心に、１枚の画像（ペーパープロトタイプ）を作ります（1〜3分）"${disabled(canEdit)}>ペーパープロト作成</button></div>`;
+  return `<div class="deck-workspace">${deckPanel(canEdit)}${cardView()}</div>
+  <div class="deck-discussion deck-sheet idea-sheet press-sheet ${scaleClass()}"><form id="discussion-form">${foldSection('overview', 'アイデアの概要', actions, overview, 'overview-section')}${foldSection(
+    'evaluation',
+    'アイデアの評価',
+    '',
+    `<label class="sr-only" for="evaluation">アイデアの評価</label><textarea id="evaluation" data-draft="evaluation" class="evaluation" rows="5" maxlength="3000" placeholder="このアイデアをどう評価するかを書きます。例：良い点・懸念点・誰がどれだけ喜ぶか・実現のハードル・次に確かめたいこと"${disabled(canEdit)}>${esc(d.evaluation || '')}</textarea><p class="save-hint">入力した内容は自動で保存します。AIチャットの「弱点と改善案」も参考にできます。</p>`,
+    'evaluation-section',
+  )}</form></div>`;
 }
 // The press release text → the parts of a newspaper page. The text keeps simple marks that
 // people can edit by hand:
@@ -1615,7 +2028,7 @@ function pressParts(value) {
 // a boxed date and team, a double rule, the lead across the page, then two columns of articles.
 function pressPaper(d) {
   if (!String(d.pressRelease || '').trim())
-    return '<div class="empty press-empty">「模擬プレスの作成」を押すと、ここに新聞の紙面のような模擬プレスリリースが表示されます。</div>';
+    return '<p class="muted press-empty">「模擬プレスの作成」を押すと、ここに新聞の紙面のような模擬プレスリリースが入ります。</p>';
   const p = pressParts(d.pressRelease),
     t = team(),
     ideas = t.ideas || [],
@@ -1627,7 +2040,7 @@ function pressPaper(d) {
       weekday: 'short',
     }),
     paragraphs = (lines) => lines.map((line) => `<p>${esc(line)}</p>`).join('');
-  return `<article class="press-paper np"><header class="np-mast"><h2 class="np-title">${esc(p.title || d.headline || '模擬プレスリリース')}</h2><div class="np-box"><strong>模擬プレスリリース</strong><span>${esc(date)}</span><span>${esc(t.name)}</span><span>デッキ＃${at >= 0 ? at + 1 : ideas.length + 1}</span></div></header>${
+  return `<article class="press-paper np"><header class="np-mast"><h2 class="np-title">${esc(p.title || d.headline || '模擬プレスリリース')}</h2><div class="np-box"><strong>模擬プレスリリース</strong><span>${esc(date)}</span><span>${esc(t.name)}</span><span>${esc(activeDeckName(t))}</span></div></header>${
     p.leadHead || p.lead.length
       ? `<section class="np-lead">${p.leadHead ? `<h3>${esc(p.leadHead)}</h3>` : ''}${paragraphs(p.lead)}</section>`
       : ''
@@ -1646,10 +2059,10 @@ let pressEditOpen = false;
 // ① saves what was typed in the record as soon as the field is left (there is no save button).
 async function saveTranscript() {
   const input = $('#transcript');
-  if (!editing || tab !== 0 || !input || !editableTeam()) return;
+  if (!editing || tab !== TAB.talk || !input || !editableTeam()) return;
   const activeWs = ws.id,
     activeTeam = teamId,
-    key = `${activeWs}/${activeTeam}/0`,
+    key = `${activeWs}/${activeTeam}/${TAB.talk}`,
     text = input.value;
   if (text === input.defaultValue) return void (editing = false);
   const result = await api(`/api/workshops/${ws.id}/action`, {
@@ -1663,10 +2076,12 @@ async function saveTranscript() {
   pending = null;
   if (drafts.get(key)?.transcript === text) forgetDraft(key);
   const now = $('#transcript');
-  if (tab === 0 && teamId === activeTeam && now?.value === text) {
+  if (tab === TAB.talk && teamId === activeTeam && now?.value === text) {
     editing = false;
     // Lines others added meanwhile were merged in by the server: show them.
-    now.value = now.defaultValue = ws.teams[activeTeam].discussion.transcript;
+    const merged = ws.teams[activeTeam].discussion.transcript;
+    now.value = now.defaultValue = merged;
+    if (merged.trim() !== text.trim()) renderRecord();
   }
 }
 async function saveOutline() {
@@ -1688,21 +2103,6 @@ async function saveOutline() {
 }
 // ④ 模擬プレスの作成: the deck chosen in ③, the outline of the idea on one screen, and below
 // them the generated press release.
-function pressView() {
-  const t = team(),
-    d = t.discussion,
-    canEdit = editableTeam();
-  const field = (key, label, max, placeholder = '') =>
-    `<div class="outline-field"><label for="${key}">${label}</label><input id="${key}" data-draft="${key}" maxlength="${max}" value="${esc(d[key] || '')}" placeholder="${placeholder}"${disabled(canEdit)}></div>`;
-  return `<div class="deck-workspace press-deck">${deckPanel(canEdit)}</div>
-  <div class="deck-discussion idea-sheet press-sheet ${scaleClass()}"><form id="discussion-form"><div class="panel outline-panel">
-  <div class="row between discussion-heading"><h3>アイデアの輪郭</h3><button type="button" data-ai="summarize" class="primary" title="①の記録と選んだカードから、一言で言うと・Who・What・How・３つの特長を書き出します"${disabled(canEdit)}>✧ たたき台を生成</button></div>
-  ${field('headline', '一言で言うと', 100, '企画の価値を一言で')}
-  <div class="outline-row">${field('who', 'Who', 40, '誰に')}${field('what', 'What', 40, 'どんな価値を提供するか')}${field('how', 'How', 120, 'どうやって実現するか')}</div>
-  <fieldset class="features"><legend>３つの特長</legend><div class="outline-row">${[0, 1, 2].map((i) => `<div><label class="sr-only" for="feature-${i}">特長${i + 1}</label><textarea id="feature-${i}" data-draft="feature-${i}" class="feature-line" rows="2" maxlength="200" placeholder="${i + 1}．特長を１行の文章で"${disabled(canEdit)}>${esc(d.features?.[i] || '')}</textarea></div>`).join('')}</div></fieldset>
-  <div class="row between section-actions"><span class="save-hint">入力した内容は自動で保存します</span><button type="button" data-ai="pressRelease" class="primary generate-button press-button"${disabled(canEdit)}>④ 模擬プレスの作成</button></div></div>
-  <section class="panel press-panel" id="press-panel">${pressPaper(d)}<details class="press-edit"${pressEditOpen ? ' open' : ''}><summary>原稿を修正する</summary><textarea id="pressRelease" data-draft="pressRelease" class="press-release" maxlength="3000" placeholder="生成した原稿がここに入ります。確認・修正できます"${disabled(canEdit)}>${esc(d.pressRelease || '')}</textarea><p class="muted">【タイトル】【リード見出し】【リード】【記事】ラベル｜小見出し【ポイント】の行で紙面の場所が決まります。この欄を閉じると、修正が上の紙面に反映されます。</p></details><div class="row between proto-row"><span class="muted">輪郭と模擬プレスの内容を１枚の画像にします（Genspark / ${esc(me.ai?.imageModel || 'gpt-image-2')} · 16:9）。できた画像は⑤に並びます。</span><button type="button" data-ai="image" class="visualize-button generate-button"${disabled(canEdit)}>⑤ ペーパープロトの作成 ↗</button></div></section></form></div>`;
-}
 const teamImageUrl = (t) =>
   `/api/workshops/${encodeURIComponent(ws.id)}/team-image?team=${encodeURIComponent(t.id)}&v=${encodeURIComponent(t.image?.key || '')}`;
 // ④ shows every deck that has a generated image as its own entry.
@@ -1711,7 +2111,7 @@ function ideaEntries() {
   for (const t of Object.values(ws.teams)) {
     (t.ideas || []).forEach((idea, i) => {
       if (idea.image)
-        out.push({ team: t, target: idea.id, label: `デッキ＃${i + 1}`, discussion: idea.discussion, src: `/api/workshops/${encodeURIComponent(ws.id)}/idea-image?idea=${encodeURIComponent(idea.id)}&v=${encodeURIComponent(idea.image.key)}` });
+        out.push({ team: t, target: idea.id, label: deckName(t, idea, i), discussion: idea.discussion, src: `/api/workshops/${encodeURIComponent(ws.id)}/idea-image?idea=${encodeURIComponent(idea.id)}&v=${encodeURIComponent(idea.image.key)}` });
     });
     // Images made before decks were saved belong to the team itself.
     if (t.image && !(t.ideas || []).some((i) => i.id === t.activeIdeaId && i.image))
@@ -1720,8 +2120,9 @@ function ideaEntries() {
   return out;
 }
 function ideaView() {
-  const teams = ideaEntries();
-  return `${timerView('ideas')}<div class="panel"><div class="panel-title"><h3>チームのアイディア <span class="muted">${teams.length} 件</span></h3><span class="muted">どの班の案にも投票できます</span></div>${teams.length ? `<div class="ideas-grid">${teams.map((e) => { const t = e.team, k = e.target; return `<article class="idea"><span class="badge">${ws.votes.ideas.totals[k] || 0}</span><button class="image-open" data-idea-entry="${k}" aria-label="${esc(t.name + (e.label ? ' ' + e.label : ''))}の画像を拡大"><img src="${e.src}" alt="${esc(e.discussion.what || t.name + 'のアイディア')}"></button><div class="idea-body"><h3>${esc(t.name)}${e.label ? ` <span class="pill deck-pill">${e.label}</span>` : ''}</h3>${e.discussion.headline ? `<p><strong>${esc(e.discussion.headline)}</strong></p>` : ''}<p>${esc(e.discussion.what || 'チームのアイディア')}</p><div class="sticky-votes"><button data-vote="ideas" data-target="${k}" data-delta="-1" aria-label="${esc(t.name + (e.label ? ' ' + e.label : ''))}の投票を取り消す"${disabled(votingOpen('ideas') && (ws.votes.ideas.mine[k] || 0) > 0)}>−</button><span>あなたの投票 ${ws.votes.ideas.mine[k] || 0}</span><button data-vote="ideas" data-target="${k}" data-delta="1" aria-label="${esc(t.name + (e.label ? ' ' + e.label : ''))}へ投票する"${disabled(votingOpen('ideas'))}>＋</button></div></div></article>`; }).join('')}</div>` : '<div class="empty"><span class="symbol">▧</span><strong>チームのアイディアが、ここに集まります。</strong>生成した画像を、全チームで見比べて投票できます。<br>画像は④の「ペーパープロトの作成」で作ります。</div>'}</div>`;
+  const teams = ideaEntries(),
+    can = writable();
+  return `<div class="panel"><div class="panel-title"><h3>チームのアイディア <span class="muted">${teams.length} 件</span></h3><span class="muted">どの班の案にも、何票でも投票できます</span></div>${teams.length ? `<div class="ideas-grid">${teams.map((e) => { const t = e.team, k = e.target, name = esc(t.name + (e.label ? ' ' + e.label : '')); return `<article class="idea"><span class="badge">${ws.votes.ideas.totals[k] || 0}</span><button class="image-open" data-idea-entry="${k}" aria-label="${name}の画像を拡大"><img src="${e.src}" alt="${esc(e.discussion.what || t.name + 'のアイディア')}"></button><div class="idea-body"><h3>${esc(t.name)}${e.label ? ` <span class="pill deck-pill">${esc(e.label)}</span>` : ''}</h3>${e.discussion.headline ? `<p><strong>${esc(e.discussion.headline)}</strong></p>` : ''}<p>${esc(e.discussion.what || 'チームのアイディア')}</p><div class="sticky-votes"><button data-vote="ideas" data-target="${k}" data-delta="-1" aria-label="${name}の投票を取り消す"${disabled(can && (ws.votes.ideas.mine[k] || 0) > 0)}>−</button><span>あなたの投票 ${ws.votes.ideas.mine[k] || 0}</span><button data-vote="ideas" data-target="${k}" data-delta="1" aria-label="${name}へ投票する"${disabled(can)}>＋</button></div></div></article>`; }).join('')}</div>` : '<div class="empty"><span class="symbol">▧</span><strong>チームのアイディアが、ここに集まります。</strong>生成した画像を、全チームで見比べて投票できます。<br>画像は③の「ペーパープロト作成」で作ります。</div>'}</div>`;
 }
 function selectTopic(id) {
   selected = id;
@@ -1738,6 +2139,8 @@ function selectTopic(id) {
     const button = $(selector);
     if (button) button.disabled = !editableTeam() || !siblingTarget(id, direction);
   }
+  if ($('#color-pop')) $('#color-pop').hidden = true;
+  refreshPin();
 }
 function siblingTarget(id, direction) {
   const node = team()?.nodes.find((n) => n.id === id);
@@ -1857,37 +2260,16 @@ document.addEventListener('copy', (event) => {
 // JPEG), so a screenshot or a photo does not weigh the workshop down.
 async function pasteTopicImage(file) {
   // The picture becomes a child of the selected topic (of the centre when none is selected).
-  const parentId = selected && team().nodes.some((n) => n.id === selected) ? selected : 'theme',
-    url = URL.createObjectURL(file),
-    img = new Image();
-  try {
-    await new Promise((ok, ng) => {
-      img.onload = ok;
-      img.onerror = () => ng(Error('この画像は読み込めませんでした'));
-      img.src = url;
-    });
-    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)),
-      canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(img, 0, 0, canvas.width, canvas.height);
-    ws = await api(`/api/workshops/${ws.id}/node-image`, {
-      teamId,
-      parentId,
-      image: canvas.toDataURL('image/jpeg', 0.85).split(',')[1],
-      width: canvas.width,
-      height: canvas.height,
-    });
-    // Show it even if its parent was folded.
-    collapsedTopics().delete(parentId);
-    render();
-    toast('画像をトピックとして貼り付けました（ダブルクリックで拡大、Deleteで削除、Ctrl＋Zで取り消し）');
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const parentId = selected && team().nodes.some((n) => n.id === selected) ? selected : 'theme';
+  ws = await api(`/api/workshops/${ws.id}/node-image`, {
+    teamId,
+    parentId,
+    ...(await shrinkPicture(file)),
+  });
+  // Show it even if its parent was folded.
+  collapsedTopics().delete(parentId);
+  render();
+  toast('画像をトピックとして貼り付けました（ダブルクリックで拡大、Deleteで削除、Ctrl＋Zで取り消し）');
 }
 // A topic that is a pasted picture (its text is only a placeholder).
 const isImageTopic = (n) => !!n.image && n.text === '（画像）';
@@ -2205,6 +2587,33 @@ function bindMap() {
     if (inlineEdit && !(await commitInline())) return;
     beginInline('theme', 'child');
   });
+  // PIN votes for the selected topic (each press is one more vote); 色 gives it a background.
+  if ($('#pin-fab')) {
+    for (const id of ['pin-fab', 'unpin-fab', 'color-fab'])
+      $('#' + id).onmousedown = (e) => e.preventDefault();
+    $('#pin-fab').onclick = guarded(() => voteTopic(1));
+    $('#unpin-fab').onclick = guarded(() => voteTopic(-1));
+    $('#color-fab').onclick = guarded(async () => {
+      if (inlineEdit && !(await commitInline())) return;
+      if (!team().nodes.some((n) => n.id === selected))
+        return toast('色を変えるトピックを選んでから、「色」を押してください');
+      $('#color-pop').hidden = !$('#color-pop').hidden;
+    });
+    $$('[data-tone]').forEach(
+      (b) =>
+        (b.onclick = guarded(async () => {
+          const node = team().nodes.find((n) => n.id === selected);
+          $('#color-pop').hidden = true;
+          if (!node) return;
+          await action('node', {
+            teamId,
+            id: node.id,
+            text: node.text,
+            group: Number(b.dataset.tone),
+          });
+        })),
+    );
+  }
   // Touch screens have no Enter / Insert key: the same two additions as buttons.
   for (const [selector, placement] of [
     ['#add-sibling-fab', 'sibling'],
@@ -2454,7 +2863,7 @@ document.addEventListener('keydown', (event) => {
 
 // While the AI works: a spinner with what is being made, so nobody wonders if it started.
 const busyLabels = {
-  summarize: 'たたき台を作成しています…',
+  summarize: 'アイデアの概要を作成しています…',
   pressRelease: '模擬プレスリリースを作成しています…',
   image: 'ペーパープロトタイプを生成しています…（1〜3分かかります）',
 };
@@ -2472,13 +2881,9 @@ function hideBusy() {
   busyBox.hidden = true;
 }
 function bindStep() {
-  if (tab === 1) bindMap();
+  if (tab === TAB.map) bindMap();
   bindVoting();
-  if ($('#sort-cards'))
-    $('#sort-cards').onclick = () => {
-      cardSorts.set(adviceKey(), !cardSorts.get(adviceKey()));
-      render();
-    };
+  bindFolds();
   $$('[data-ai]')
     .filter((b) => b.id !== 'map-record')
     .forEach(
@@ -2491,20 +2896,15 @@ function bindStep() {
             );
           generationBusy = true;
           b.disabled = true;
-          const graphic = b.dataset.kind === 'graphic';
-          showBusy(
-            graphic
-              ? 'グラレコを作成しています…（1〜3分かかります）'
-              : busyLabels[b.dataset.ai] || 'AIが処理しています…',
-          );
+          showBusy(busyLabels[b.dataset.ai] || 'AIが処理しています…');
           try {
             // The AI uses what is on the screen right now, typed text included.
-            if (tab === 3 || (graphic && tab === 0 && editing)) {
+            if (tab === TAB.deck) {
               const changes = typedChanges();
               if (Object.keys(changes).length) await action('discussion', { teamId, ...changes });
             }
             $$('[data-ai]').forEach((button) => (button.disabled = true));
-            await runAI(b.dataset.ai, graphic ? { kind: 'graphic' } : {});
+            await runAI(b.dataset.ai);
           } finally {
             hideBusy();
             generationBusy = false;
@@ -2512,7 +2912,7 @@ function bindStep() {
           }
         })),
     );
-  if (tab === 2 || tab === 3) {
+  if (tab === TAB.deck) {
     $$('[data-card],[data-deck-card]').forEach((c) =>
       c.addEventListener('dragstart', (e) => {
         if (!editableTeam()) {
@@ -2598,9 +2998,13 @@ function bindStep() {
       'click',
       guarded(async () => {
         if (recording) return toast('録音を停止してから新しいデッキにしてください');
-        if (!confirm('今のデッキを保存して、新しい空のデッキにしますか？（デッキ＃のアイコンで戻れます。①の音声記録はそのまま残ります）')) return;
-        await switchDeck('clearIdea', {}, '新しいデッキにしました');
+        if (!confirm('今のデッキを保存して、新しい空のデッキを追加しますか？（デッキのアイコンでいつでも戻れます。①の記録はそのまま残ります）')) return;
+        await switchDeck('clearIdea', {}, '新しいデッキを追加しました');
       }),
+    );
+    // The open deck's own chip renames it.
+    $$('[data-rename-deck]').forEach(
+      (b) => (b.onclick = () => renameDeckDialog(b.dataset.renameDeck || null)),
     );
     $$('[data-deck-idea]').forEach((b) =>
       b.addEventListener(
@@ -2634,8 +3038,24 @@ function bindStep() {
       );
     }
   }
-  if (tab === 0 && $('#talk-form')) {
+  if (tab === TAB.talk && $('#talk-form')) {
     $('#transcript')?.addEventListener('change', guarded(saveTranscript));
+    // A picture: pasted on the record, or chosen with 「＋ 画像を追加」.
+    $('#record').addEventListener('paste', (event) => {
+      const picture = [...(event.clipboardData?.items || [])]
+        .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        ?.getAsFile();
+      // Copied text that comes with a picture of itself (from Office, for example) is text.
+      if (!picture || event.clipboardData.getData('text/plain')?.trim()) return;
+      event.preventDefault();
+      void guarded(() => addRecordPicture(picture))();
+    });
+    $('#add-record-picture').onclick = () => $('#record-picture-file').click();
+    $('#record-picture-file').onchange = guarded(async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) await addRecordPicture(file);
+    });
     $('#talk-form').onsubmit = guarded(async (e) => {
       e.preventDefault();
       await action('discussion', { teamId, ...typedChanges(), snapshot: true });
@@ -2654,9 +3074,7 @@ function bindStep() {
         } catch {}
         render();
       };
-    if (talk) $('#transcript').scrollTop = $('#transcript').scrollHeight;
   }
-  $$('[data-show-graphic]').forEach((b) => (b.onclick = showGraphic));
   $$('[data-topic-image]').forEach((b) => {
     b.onclick = () => showTopicImage(b.dataset.topicImage);
     // The branch lines follow once a picture of unknown size has loaded.
@@ -2683,7 +3101,7 @@ function bindStep() {
 function discussionValues() {
   return {
     ...Object.fromEntries(
-      ['transcript', 'headline', 'pressRelease', 'what', 'who', 'how', 'points', 'keywords'].map(
+      ['transcript', 'headline', 'pressRelease', 'what', 'who', 'how', 'points', 'keywords', 'evaluation'].map(
         (k) => [k, $('#' + k)?.value ?? team().discussion[k] ?? ''],
       ),
     ),
@@ -2786,23 +3204,29 @@ async function runAI(task, extra = {}) {
     if ([...combined].length > 30000)
       throw Error('議論記録が30000文字を超えます。録音を保存してから記録を整理してください');
     input.value = combined;
+    renderRecord();
     input.dispatchEvent(new Event('input', { bubbles: true }));
     remember();
     await saveTranscript();
     toast('認識した文字を記録に追加しました');
     return;
   }
+  // ③: what was made shows in 「アイデアの概要」, also when that section was folded away.
+  const showOverview = (selector) => {
+    foldedSections.delete(foldKey('overview'));
+    render();
+    $(selector)?.scrollIntoView?.({ block: 'start' });
+  };
   if (task === 'summarize' || task === 'pressRelease') {
-    const label = task === 'summarize' ? 'たたき台' : '模擬プレス';
+    const label = task === 'summarize' ? 'アイデアの概要' : '模擬プレス';
     if (!(await applyResult()))
       return toast(`${origin.teamName}の${label}を作成して保存しました`);
     if (task === 'pressRelease') pressEditOpen = false;
-    render();
-    if (task === 'pressRelease') $('#press-panel')?.scrollIntoView?.({ block: 'start' });
+    showOverview(task === 'pressRelease' ? '#press-panel' : '[data-fold="overview"]');
     toast(
       task === 'summarize'
-        ? 'たたき台を書き出しました。自由に書き直してください'
-        : '模擬プレスを作成しました',
+        ? 'アイデアの概要を書き出しました。自由に書き直してください'
+        : '模擬プレスを作成しました。①のディスカッションの記録の末尾にも追加しました',
     );
     return;
   }
@@ -2826,22 +3250,11 @@ async function runAI(task, extra = {}) {
         converted = { pngBase64: await pngFromImage(img) };
       }
       if (!(await applyResult(converted)))
-        return toast(
-          `${origin.teamName}の${extra.kind === 'graphic' ? 'グラレコ' : 'ペーパープロトタイプ'}を作成して保存しました`,
-        );
-      if (extra.kind === 'graphic') {
-        render();
-        showGraphic();
-        toast('グラレコを作成して保存しました');
-      } else {
-        // A new paper prototype is shown where they are compared: ⑤.
-        tab = 4;
-        render();
-        openDialog(
-          `<h2>ペーパープロトタイプを保存しました</h2><p class="muted">⑤の一覧に追加しました。もう一度作り直すと、この画像は置き換わり、この画像への投票はリセットされます。</p><img class="image-large" src="${esc(imageData)}" alt="生成したペーパープロトタイプ">`,
-        );
-        toast('ペーパープロトタイプを作成して保存しました');
-      }
+        return toast(`${origin.teamName}のペーパープロトタイプを作成して保存しました`);
+      showOverview('#proto-figure');
+      toast(
+        'ペーパープロトタイプを作成しました。①のディスカッションの記録の末尾と、④の一覧にも追加しました',
+      );
       return;
     } catch (error) {
       toast(`画像の保存に失敗しました（${error.message}）。下の画面から保存し直せます`, true);
@@ -2851,7 +3264,7 @@ async function runAI(task, extra = {}) {
       ? `<img class="image-large" id="ai-image-preview" src="${esc(imageData)}" alt="生成画像の適用前プレビュー">`
       : `<div class="proposal">${esc(task === 'pressRelease' ? p.result.text : JSON.stringify(p.result, null, 2))}</div>`;
   openDialog(
-    `<h2>AI提案をレビュー</h2><p class="muted">内容を確認してから、チームの共有データに適用してください。${task === 'image' && extra.kind !== 'graphic' ? '画像の差替時は、このチーム画像への投票がリセットされます。' : ''}</p>${preview}<div class="row section-actions"><button id="apply-ai" class="primary">確認して適用</button><button id="discard-ai">今回は適用しない</button></div>`,
+    `<h2>AI提案をレビュー</h2><p class="muted">内容を確認してから、チームの共有データに適用してください。${task === 'image' ? '画像の差替時は、このデッキの画像への投票がリセットされます。' : ''}</p>${preview}<div class="row section-actions"><button id="apply-ai" class="primary">確認して適用</button><button id="discard-ai">今回は適用しない</button></div>`,
   );
   $('#discard-ai').onclick = () => modal.close();
   $('#apply-ai').onclick = guarded(async () => {
@@ -2862,11 +3275,9 @@ async function runAI(task, extra = {}) {
     ws = await api(`/api/workshops/${ws.id}/apply`, { proposal: p.proposal, ...converted });
     clearDraft();
     modal.close();
-    // A new paper prototype is shown where they are compared: ⑤.
-    if (task === 'image' && extra.kind !== 'graphic') tab = 4;
+    foldedSections.delete(foldKey('overview'));
     render();
-    if (extra.kind === 'graphic') showGraphic();
-    if (task === 'pressRelease') $('#press-panel')?.scrollIntoView?.({ block: 'start' });
+    $(task === 'image' ? '#proto-figure' : '#press-panel')?.scrollIntoView?.({ block: 'start' });
     toast('確認したAI提案を適用しました');
   });
 }
@@ -3450,7 +3861,7 @@ async function talkTranscribe(session, blob) {
   }
 }
 function talkApplied(session, latest, words) {
-  if (ws?.id !== session.workshop || teamId !== session.teamId || tab !== 0) {
+  if (ws?.id !== session.workshop || teamId !== session.teamId || tab !== TAB.talk) {
     // A draft typed in ① earlier gets the new words too, so saving it later loses nothing.
     const draft = drafts.get(`${session.workshop}/${session.teamId}/0`);
     if (draft?.transcript !== undefined) {
@@ -3471,7 +3882,8 @@ function talkApplied(session, latest, words) {
     input.defaultValue = [base.trim(), words].filter(Boolean).join('\n');
     input.value = [typed.trim(), words].filter(Boolean).join('\n');
     remember();
-    input.scrollTop = input.scrollHeight;
+    renderRecord();
+    if ($('#record')) $('#record').scrollTop = $('#record').scrollHeight;
   } else if (!modal.open) {
     ws = latest;
     renderKeeping();
@@ -3481,18 +3893,6 @@ function updateClocks() {
   if (!ws) return;
   refreshTalk();
   refreshVotingUI();
-  $$('[data-clock]').forEach((el) => {
-    const timer = ws.timers[el.dataset.clock],
-      seconds =
-        timer && !timer.closed
-          ? Math.max(0, Math.ceil((timer.endsAt - Date.now()) / 1000))
-          : ws.durations[el.dataset.clock];
-    el.textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-    el.title = timer?.closed ? '受付終了' : timer ? '受付中' : '開始待ち';
-  });
-  $$('[data-vote]').forEach((b) => {
-    if (!votingOpen(b.dataset.vote)) b.disabled = true;
-  });
 }
 function accountDialog() {
   openDialog(
@@ -3540,8 +3940,13 @@ function splitFacilitator(markdown) {
   const m = /^([\s\S]*?```facilitator-config[\s\S]*?```)([\s\S]*)$/.exec(markdown);
   return m ? { head: m[1], prompt: m[2].trim() } : { head: '', prompt: markdown };
 }
+// The bar at the bottom also has 「エクスポート」 (to Notion), left of 「保存」.
 const saveBar = (position) =>
-  `<div class="settings-savebar"><span class="settings-save-status" role="status"></span><button id="save-settings-${position}" form="settings-form" class="primary">保存</button></div>`;
+  `<div class="settings-savebar"><span class="settings-save-status" role="status"></span>${
+    position === 'bottom' && ws
+      ? `<span class="connection" id="settings-export-status">${me.notion?.enabled ? exportStatus() : '● Notion未接続'}</span><button type="button" id="export-notion" class="save-log export-notion" title="${me.notion?.enabled ? 'いまの内容（記録・設定・アクセス者一覧）をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）' : 'Notionに接続すると書き出せます'}"${disabled(writable() && me.notion?.enabled)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button>`
+      : ''
+  }<button id="save-settings-${position}" form="settings-form" class="primary">保存</button></div>`;
 // Shown only when AI cannot be used: no connection yet, or Genspark refused the key.
 function aiReconnect() {
   const ready = me.ai.approved.some((p) => p.id === me.ai.provider && p.ready),
@@ -3555,9 +3960,6 @@ async function settings() {
   const teams = Object.values(ws?.teams || {}),
     connection = me.notion;
   const document_ = splitFacilitator(facilitator.markdown);
-  const minutes = ws ? Math.round((ws.durations.cards / 60) * 100) / 100 : 0;
-  const number = (id, label, value, attributes) =>
-    `<div><label for="${id}">${label}</label><input id="${id}" type="number" ${attributes} value="${value}" required${disabled(writable())}></div>`;
   const option = (value, label, selectedValue) =>
     `<option value="${value}"${value === selectedValue ? ' selected' : ''}>${label}</option>`;
   const prompt = (id, label, value, max) =>
@@ -3565,21 +3967,34 @@ async function settings() {
   const basics = ws
     ? `<section id="basic-settings"><h3>基本情報</h3>
       <div class="grid"><div><label for="meta-name">名前</label><input id="meta-name" value="${esc(ws.name)}" required maxlength="200"></div><div><label for="meta-status">ステータス</label><select id="meta-status">${['未着手', '進行中', '完了（変更不可）', '破棄（閲覧不可）'].map((s) => option(s, s, ws.status)).join('')}</select></div><div><label for="meta-theme">テーマ</label><textarea id="meta-theme" maxlength="500" rows="2">${esc(ws.theme)}</textarea></div><div><label for="meta-end">終了日（日本時間・当日まで有効）</label><input type="date" id="meta-end" value="${esc(ws.endDate?.slice(0, 10) || '')}"></div></div>
-      <div class="grid three">${number('budget-cards', 'カード投票（1人の票数）', ws.budgets.cards, 'min="1" max="100"')}${number('budget-ideas', 'アイデア投票（1人の票数）', ws.budgets.ideas, 'min="1" max="100"')}${number('vote-minutes', '投票時間（分）', minutes, 'min="0.17" max="60" step="any"')}</div>
-      <div class="grid"><div><label for="text-scale">文字サイズ（①・④の記録と企画欄）</label><select id="text-scale"${disabled(writable())}>${[
+      <div class="grid"><div><label for="text-scale">文字サイズ（①の記録と③の企画欄）</label><select id="text-scale"${disabled(writable())}>${[
         [100, '標準'],
         [115, '大きい（既定）'],
         [130, 'さらに大きい'],
         [150, '特大'],
       ]
         .map(([v, l]) => option(v, `${l}（${v}%）`, ws.textScale || 115))
-        .join('')}</select></div><div><label for="ai-character">AIアドバイスのキャラクター</label><select id="ai-character"${disabled(writable())}>${Object.entries(characterLabels).map(([v, l]) => option(v, l, currentCharacter())).join('')}</select></div></div>
-      <label for="team-name">班（現在：${teams.map((t) => esc(t.name)).join('、')}）</label><div class="row team-add"><input id="team-name" placeholder="新しい班名" maxlength="80"${disabled(writable())}><button type="button" id="add-team"${disabled(writable())}>班追加</button></div>
-      <p class="muted">完了は閲覧のみ、破棄は参加者の閲覧を停止します。投票時間の変更は次の「開始 / 再開」から反映します。 <button type="button" id="delete-workshop" class="text-button danger">このワークショップを削除する</button></p></section>`
+        .join('')}</select></div><div><label for="ai-character">AIチャットのキャラクター</label><select id="ai-character"${disabled(writable())}>${Object.entries(characterLabels).map(([v, l]) => option(v, l, currentCharacter())).join('')}</select></div></div>
+      <p class="muted">完了は閲覧のみ、破棄は参加者の閲覧を停止します。班の追加・名前の変更・削除は、画面左の「班」で行います。 <button type="button" id="delete-workshop" class="text-button danger">このワークショップを削除する</button></p></section>`
+    : '';
+  // アクセス者一覧: who may open this workshop, and as what.
+  const roles = ['管理者', '編集者', '閲覧者'];
+  const people = Object.entries(ws?.members || {}).sort(
+    ([a, x], [b, y]) => roles.indexOf(x.role) - roles.indexOf(y.role) || a.localeCompare(b),
+  );
+  const access = ws
+    ? `<section id="access-settings"><h3>アクセス者一覧 <span class="muted">${people.length}人</span></h3><p class="muted">ワークショップを作成した人は管理者、「参加方法を表示」から入った人は編集者になります。ここで権限を変えると、すぐに反映されます。管理者にした人は、次に通常のログイン画面から入ったときに管理者として操作できます。</p><div class="access-list">${
+        people
+          .map(
+            ([email, m]) =>
+              `<div class="access-row"><span class="access-email">${esc(email)}${email === me.email ? '<small>（自分）</small>' : ''}</span><select data-member="${esc(email)}" aria-label="${esc(email)}の権限"${disabled(email !== me.email && !ws.deleted)}>${roles.map((r) => option(r, r, m.role)).join('')}</select></div>`,
+          )
+          .join('') || '<p class="muted">まだいません</p>'
+      }</div></section>`
     : '';
   const prompts = `<section id="prompt-settings"><h3>AIへの指示（プロンプト）</h3>${prompt('facilitator-prompt', 'AIファシリテータ用プロンプト', document_.prompt, 100000)}${prompt('ai-press-prompt', '模擬プレスリリース用プロンプト', me.ai.pressReleasePrompt || '', 6000)}${prompt('ai-prompt', 'ペーパープロト用プロンプト', me.ai.imagePrompt || '', 6000)}${prompt('ai-graphic-prompt', '会議グラレコ用プロンプト', me.ai.graphicPrompt || '', 6000)}</section>`;
   openDialog(
-    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${saveBar('top')}<form id="settings-form" novalidate>${basics}${prompts}</form>${aiReconnect()}<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}${saveBar('bottom')}</div>`,
+    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${saveBar('top')}<form id="settings-form" novalidate>${basics}${prompts}</form>${aiReconnect()}${access}<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}${saveBar('bottom')}</div>`,
   );
   bindContentStatus();
   bindSettingsSave(facilitator, document_);
@@ -3594,24 +4009,41 @@ async function settings() {
       workshops = await api('/api/workshops');
       render();
     });
-    // Only the team list is redrawn, so that unsaved entries above are not lost.
-    const addTeam = guarded(async () => {
-      const input = $('#team-name'),
-        name = input.value.trim();
-      if (!name) return;
-      await action('addTeam', { name });
-      input.value = '';
-      $('label[for="team-name"]').textContent =
-        `班（現在：${Object.values(ws.teams).map((t) => t.name).join('、')}）`;
-      settingsStatus(`「${name}」を追加しました`);
-      render();
+    // アクセス者一覧: a role is saved as soon as it is chosen.
+    $$('[data-member]').forEach(
+      (select) =>
+        (select.onchange = async () => {
+          const email = select.dataset.member,
+            before = ws.members?.[email]?.role;
+          select.disabled = true;
+          try {
+            ws = await api(`/api/workshops/${ws.id}/members`, { email, role: select.value });
+            settingsStatus(`${email} の権限を「${select.value}」に変更しました`);
+          } catch (error) {
+            select.value = before;
+            settingsStatus(error.message, true);
+          } finally {
+            select.disabled = false;
+          }
+        }),
+    );
+    // 「エクスポート」: what is being typed (here, or left as a draft on ① or ③) goes too.
+    $('#export-notion').onclick = guarded(async () => {
+      const button = $('#export-notion');
+      button.disabled = true;
+      try {
+        await saveTypedText();
+        ws = await api(`/api/workshops/${ws.id}/export`, {});
+        $('#settings-export-status').innerHTML = exportStatus();
+        if ($('#export-status')) $('#export-status').innerHTML = exportStatus();
+        settingsStatus('Notionへの書き出しを始めました。終わると、画面左下に時刻が出ます');
+      } catch (error) {
+        settingsStatus(error.message, true);
+        throw error;
+      } finally {
+        button.disabled = !(writable() && me.notion?.enabled);
+      }
     });
-    $('#add-team').onclick = addTeam;
-    $('#team-name').onkeydown = (e) => {
-      if (e.key !== 'Enter' || e.isComposing) return;
-      e.preventDefault();
-      addTeam(e);
-    };
     if ($('#notion-publish'))
       $('#notion-publish').onclick = guarded(async () => {
         ws = await api(`/api/workshops/${ws.id}/publish`, {});
@@ -3653,9 +4085,7 @@ function bindSettingsSave(facilitator, document_) {
   form.onsubmit = async (e) => {
     e.preventDefault();
     if (saving) return;
-    const invalid = $$('input:not([disabled]),textarea', form).find(
-      (el) => el.id !== 'team-name' && !el.checkValidity(),
-    );
+    const invalid = $$('input:not([disabled]),textarea', form).find((el) => !el.checkValidity());
     if (invalid) {
       invalid.reportValidity();
       invalid.focus();
@@ -3669,16 +4099,6 @@ function bindSettingsSave(facilitator, document_) {
       if (ws) {
         // Votes and display first: 「完了」 below would refuse them afterwards.
         const values = {};
-        const budgets = Object.fromEntries(
-          ['cards', 'ideas']
-            .filter((p) => changed('budget-' + p))
-            .map((p) => [p, Number($('#budget-' + p).value)]),
-        );
-        if (Object.keys(budgets).length) values.budgets = budgets;
-        if (changed('vote-minutes')) {
-          const seconds = Math.round(Number($('#vote-minutes').value) * 60);
-          values.durations = { cards: seconds, ideas: seconds };
-        }
         if (changed('text-scale')) values.textScale = Number($('#text-scale').value);
         if (changed('ai-character')) values.character = $('#ai-character').value;
         if (Object.keys(values).length) await action('settings', values);
@@ -3821,16 +4241,13 @@ function screenShape(w) {
     w.notion?.error,
     w.notion?.conflict,
     w.notion?.provisioning,
-    w.budgets,
-    w.durations,
-    w.timers,
     w.members,
     Object.values(w.teams).map((x) => [x.id, x.name]),
   ];
   const step =
-    tab === 0
-      ? [t?.discussion.transcript, t?.graphic]
-      : tab === 4
+    tab === TAB.talk
+      ? [t?.discussion.transcript]
+      : tab === TAB.ideas
         ? [
             w.votes.ideas,
             Object.values(w.teams).map((x) => [x.image?.key, x.ideas, x.activeIdeaId, outline(x.discussion)]),
@@ -3842,15 +4259,15 @@ function screenShape(w) {
             t?.ideas,
             t?.activeIdeaId,
             t?.image?.key,
-            t?.graphic,
-            t && (tab === 3 ? outline(t.discussion) : null),
+            t?.deckName,
+            t && (tab === TAB.deck ? outline(t.discussion) : null),
             t?.nodes.map((n) => [w.votes.cards.totals[n.id], w.votes.cards.mine[n.id]]),
             Object.values(w.votes.cards.mine),
           ];
   return JSON.stringify([common, step]);
 }
 // A redraw caused by someone else keeps the cursor and the scroll positions.
-const keptScroll = ['.main', '#transcript', '#step-content', '.sidebar', '.sticky-grid', '.ideas-grid', '.press-panel', '.outline-panel', '.talk-panel', '.map-scroll'];
+const keptScroll = ['.main', '#record', '#step-content', '.sidebar', '.sticky-grid', '.ideas-grid', '.press-panel', '.outline-panel', '.talk-panel', '.map-scroll'];
 function renderKeeping() {
   const focused = document.activeElement,
     id = focused && app.contains(focused) ? focused.id : '',
@@ -3859,7 +4276,7 @@ function renderKeeping() {
       const el = $(q);
       if (!el) return null;
       // The voice log read at its end keeps following the newest words.
-      const end = q === '#transcript' && el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+      const end = q === '#record' && el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
       return [end ? Infinity : el.scrollTop, el.scrollLeft];
     }),
     page = [window.scrollX, window.scrollY];
@@ -3873,8 +4290,8 @@ function renderKeeping() {
       el.scrollLeft = left;
     });
   scroll();
-  // The map gets its size in the next frame.
-  if (tab === 1) requestAnimationFrame(scroll);
+  // The map gets its size in the next frame, and the record once its text is laid out.
+  if (tab === TAB.map || tab === TAB.talk) requestAnimationFrame(scroll);
   if (page[0] || page[1]) window.scrollTo(...page);
   const next = id && document.getElementById(id);
   if (next && id !== 'topic-editor') {

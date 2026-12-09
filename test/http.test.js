@@ -351,7 +351,8 @@ test('HTTP: mdは管理者だけ編集可能。全チーム閲覧と越境変更
   assert.equal(f.app.store.get('workshops', ws.id).teams[team.id].nodes[0].group, 2);
   const applied = await f.req(`/api/workshops/${ws.id}/apply`, { proposal }, admin);
   assert.equal(applied.status, 200);
-  assert.equal(applied.body.teams[team.id].nodes[0].group, 0);
+  // The first group gets the first background colour (0 is "no colour").
+  assert.equal(applied.body.teams[team.id].nodes[0].group, 1);
   const undo = await f.req(
     `/api/workshops/${ws.id}/action`,
     {
@@ -420,10 +421,10 @@ test('HTTP: 管理API・同時投票30件・上限10票・既存セッション�
     );
   };
   await act('node', { teamId, text: '同じ案' });
-  assert.deepEqual(created.body.budgets, { cards: 100, ideas: 100 });
-  assert.deepEqual(created.body.durations, { cards: 300, ideas: 300 });
-  assert.equal((await act('settings', { budgets: { cards: 10 } })).status, 200);
-  await act('timer', { phase: 'cards' });
+  // v0.39: votes have no limit and no time window.
+  assert.equal(created.body.budgets, undefined);
+  assert.equal(created.body.timers, undefined);
+  assert.equal((await act('timer', { phase: 'cards' })).status, 400);
   const target = (await f.req(`/api/workshops/${wsId}`, undefined, editor)).body.teams[teamId]
     .nodes[0].id;
   const attempts = await Promise.all(
@@ -440,11 +441,24 @@ test('HTTP: 管理API・同時投票30件・上限10票・既存セッション�
       ),
     ),
   );
-  assert.equal(attempts.filter((r) => r.status === 200).length, 10);
-  assert.equal(attempts.filter((r) => r.status === 409).length, 20);
+  assert.equal(attempts.filter((r) => r.status === 200).length, 30);
   const ws = (await f.req(`/api/workshops/${wsId}`, undefined, editor)).body;
-  assert.equal(ws.votes.cards.totals[target], 10);
-  assert.equal((await act('settings', { budgets: { cards: 50 } }, editor)).status, 403);
+  assert.equal(ws.votes.cards.totals[target], 30);
+  assert.equal((await act('settings', { textScale: 130 }, editor)).status, 403);
+  // アクセス者一覧: the administrator sees everyone and changes roles; nobody changes their
+  // own, and one administrator always remains.
+  const listed = (await f.req(`/api/workshops/${wsId}`, undefined, admin)).body.members;
+  assert.equal(listed['admin@example.test'].role, '管理者');
+  assert.equal(listed['editor@example.test'].role, '編集者');
+  assert.equal((await f.req(`/api/workshops/${wsId}`, undefined, editor)).body.members, undefined);
+  assert.equal(
+    (await f.req(`/api/workshops/${wsId}/members`, { email: 'admin@example.test', role: '編集者' }, admin)).status,
+    400,
+  );
+  assert.equal(
+    (await f.req(`/api/workshops/${wsId}/members`, { email: 'editor@example.test', role: '管理者' }, editor)).status,
+    403,
+  );
   assert.equal(
     (await f.req('/api/ai/settings', { provider: 'attacker', model: '' }, editor)).status,
     403,
@@ -617,17 +631,19 @@ test('HTTP: AI提案は確認前に変更せず、16:9画像の適用・④投�
   assert.equal(applied.body.teams[teamId].ideas.length, 1);
   assert.equal(applied.body.teams[teamId].activeIdeaId, applied.body.teams[teamId].ideas[0].id);
   assert.ok(applied.body.teams[teamId].ideas[0].image.key);
-  const timer = await f.req(
-    `/api/workshops/${ws.id}/action`,
-    {
-      action: 'timer',
-      payload: { phase: 'ideas' },
-      revision: applied.body.revision,
-      requestId: id(),
-    },
+  // The paper prototype also shows at the end of the ① record (as a line), and is read from
+  // there by its key although it is stored with its deck.
+  const protoKey = applied.body.teams[teamId].ideas[0].image.key;
+  assert.deepEqual(applied.body.addedPicture, { id: protoKey, kind: 'ペーパープロト' });
+  assert.equal(applied.body.teams[teamId].discussion.transcript, `〔ペーパープロト:${protoKey}〕`);
+  const protoPicture = await f.req(
+    `/api/workshops/${ws.id}/talk-image?team=${teamId}&image=${protoKey}`,
+    undefined,
     admin,
   );
-  assert.equal(timer.status, 200);
+  assert.equal(protoPicture.status, 200);
+  assert.equal(protoPicture.headers.get('content-type'), 'image/png');
+  // Voting needs no timer.
   const vote = await f.req(
     `/api/workshops/${ws.id}/action`,
     {
@@ -656,7 +672,7 @@ test('HTTP: AI提案は確認前に変更せず、16:9画像の適用・④投�
     admin,
   );
   assert.equal(audioApplied.body.teams[teamId].nodes[0].text, '音声の気づき');
-  assert.equal(audioApplied.body.teams[teamId].discussion.transcript, '');
+  assert.equal(audioApplied.body.teams[teamId].discussion.transcript, `〔ペーパープロト:${protoKey}〕`);
   assert.equal(calls, 2);
   const current = audioApplied.body;
   const finished = await f.req(
@@ -1103,7 +1119,7 @@ test('HTTP: QR参加はOTPが通ったメールを編集者として自動登録
   assert.equal((await f.req('/api/join/start', { email: 'late@example.test', workshopId: ws.id })).status, 403);
 });
 
-test('HTTP: Notionへはエクスポートを押したときだけ書き出しを予約し、グラレコは音声ログとマップから作って別に保存する', async (t) => {
+test('HTTP: Notionへはエクスポートを押したときだけ書き出しを予約し、グラレコ・AIチャットの画像・貼り付けた画像は①の記録の末尾に入る', async (t) => {
   const f = await setup(t),
     admin = await f.login('admin@example.test');
   let ws = (await f.req('/api/workshops', { name: '会議の記録' }, admin)).body;
@@ -1162,14 +1178,64 @@ test('HTTP: Notionへはエクスポートを押したときだけ書き出し�
   const applied = await f.req(`/api/workshops/${ws.id}/apply`, { proposal: made.body.proposal }, admin);
   assert.equal(applied.status, 200);
   const team = applied.body.teams[teamId];
-  assert.ok(team.graphic.key);
+  // v0.39: the グラレコ is a picture at the end of the ① record; the record's text stays.
+  const first = applied.body.addedPicture;
+  assert.equal(first.kind, 'グラレコ');
+  assert.equal(team.graphic, undefined);
+  assert.equal(
+    team.discussion.transcript,
+    `#01 10:00:00\n受付の待ち時間が長い。\n予約を入れたい。\n〔グラレコ:${first.id}〕`,
+  );
   // Not the paper prototype: no team image, no deck saved, nothing to vote on.
   assert.equal(team.image, null);
   assert.equal((team.ideas || []).length, 0);
-  const picture = await f.req(`/api/workshops/${ws.id}/graphic?team=${teamId}`, undefined, admin);
+  const pictureUrl = (p) => `/api/workshops/${ws.id}/talk-image?team=${teamId}&image=${p}`;
+  const picture = await f.req(pictureUrl(first.id), undefined, admin);
   assert.equal(picture.status, 200);
   assert.equal(picture.headers.get('content-type'), 'image/png');
-  assert.equal((await f.req(`/api/workshops/${ws.id}/graphic?team=${teamId}`)).status, 401);
+  assert.equal((await f.req(pictureUrl(first.id))).status, 401);
+  assert.equal((await f.req(pictureUrl('../x'), undefined, admin)).status, 404);
+  // A second グラレコ is kept beside the first; the picture lines are not sent to the AI.
+  const again = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'image', kind: 'graphic', teamId }, admin);
+  assert.doesNotMatch(sent.input.音声ログ, /〔/);
+  const second = (await f.req(`/api/workshops/${ws.id}/apply`, { proposal: again.body.proposal }, admin)).body;
+  assert.notEqual(second.addedPicture.id, first.id);
+  assert.ok(second.teams[teamId].discussion.transcript.endsWith(`〔グラレコ:${first.id}〕\n〔グラレコ:${second.addedPicture.id}〕`));
+  assert.equal((await f.req(pictureUrl(first.id), undefined, admin)).status, 200);
+  // AIチャット: a picture of what was asked for, with its own instruction.
+  assert.equal((await f.req(`/api/workshops/${ws.id}/ai`, { task: 'image', kind: 'chat', teamId }, admin)).status, 400);
+  const asked = await f.req(
+    `/api/workshops/${ws.id}/ai`,
+    { task: 'image', kind: 'chat', teamId, prompt: '受付ロボットのイラストを作成して' },
+    admin,
+  );
+  assert.equal(asked.status, 200);
+  assert.equal(sent.input.依頼, '受付ロボットのイラストを作成して');
+  assert.match(sent.prompt, /「依頼」の内容に沿った画像/);
+  assert.match(sent.input.ディスカッションの記録, /予約を入れたい。/);
+  const drawn = (await f.req(`/api/workshops/${ws.id}/apply`, { proposal: asked.body.proposal }, admin)).body;
+  assert.equal(drawn.addedPicture.kind, 'AI画像');
+  assert.ok(drawn.teams[teamId].discussion.transcript.endsWith(`〔AI画像:${drawn.addedPicture.id}〕`));
+  // A pasted picture (PNG/JPEG/WebP) joins the end too; anything else is refused.
+  const pasted = await f.req(`/api/workshops/${ws.id}/talk-image`, { teamId, image: testPNG(), width: 16, height: 9 }, admin);
+  assert.equal(pasted.status, 200);
+  assert.equal(pasted.body.addedPicture.kind, '画像');
+  assert.ok(pasted.body.teams[teamId].discussion.transcript.endsWith(`〔画像:${pasted.body.addedPicture.id}〕`));
+  assert.equal((await f.req(pictureUrl(pasted.body.addedPicture.id), undefined, admin)).status, 200);
+  assert.equal(
+    (await f.req(`/api/workshops/${ws.id}/talk-image`, { teamId, image: Buffer.from('not a picture at all').toString('base64') }, admin)).status,
+    400,
+  );
+  // Deleting a picture's line from the record deletes the picture.
+  const kept = pasted.body.teams[teamId].discussion.transcript;
+  ws = pasted.body;
+  await act('discussion', {
+    teamId,
+    transcript: kept.replace(`\n〔画像:${pasted.body.addedPicture.id}〕`, ''),
+    transcriptBase: kept,
+  });
+  assert.equal((await f.req(pictureUrl(pasted.body.addedPicture.id), undefined, admin)).status, 404);
+  assert.equal((await f.req(pictureUrl(first.id), undefined, admin)).status, 200);
   // The two pictures have separate prompts in the settings; each can be changed alone.
   const before = (await f.req('/api/me', undefined, admin)).body.ai;
   assert.match(before.graphicPrompt, /グラフィックレコーダー/);
@@ -1190,7 +1256,12 @@ test('HTTP: Notionへはエクスポートを押したときだけ書き出し�
   assert.match(sent.prompt, /チラシ風/);
   assert.match(sent.prompt, /音声ログ/);
   assert.match(sent.input.音声ログ, /予約を入れたい。/);
+  assert.doesNotMatch(sent.input.音声ログ, /〔/);
   assert.equal(sent.input.企画内容.transcript, undefined);
+  // v0.39: the outline and the deck lead, the discussion is background — said with every
+  // press release and paper prototype request, whatever prompt is saved.
+  assert.match(sent.input.作成方針, /企画内容.*選択したカード.*主軸/);
+  assert.match(sent.input.作成方針, /音声ログ.*踏まえ/);
   // Export: now, and only now, the record and the settings are queued for Notion. The page
   // this workshop pointed to is gone in Notion, so a new one is made for it first.
   assert.equal(f.app.notion.content.outbox(ws.id).length, 0);

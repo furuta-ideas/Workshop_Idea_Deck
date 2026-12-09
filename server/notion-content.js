@@ -11,11 +11,14 @@ import { requireThat, mutate, access, teamFor, totals } from './domain.js';
 import { validatePNG } from './png.js';
 import { preserveLocalContent } from './notion-outbox.js';
 import { patchDiscussion, hasDeckContent, ideaImageKey } from './ideas.js';
+import { recordParts, talkImageKey } from './record.js';
 
 export const historyHeading = 'ワークショップの履歴';
 // v0.21: the living record (see writeRecord).
 export const recordHeading = 'ワークショップの記録';
 export const voteTitle = 'ペーパープロトの投票';
+export const talkTitle = '① ワイガヤ（発散）';
+export const talkRecordTitle = 'ディスカッションの記録';
 // Notion calls one run may spend on the record; the rest continues in the next run.
 const RECORD_BUDGET = 30;
 export const sections = {
@@ -249,13 +252,25 @@ export class NotionContent {
   settingsRows(ws) {
     const rows = (this.notion.settingsProvider?.() || []).map(({ label, value }) => ({ label, value: String(value ?? '') }));
     const character = { kashi: 'かっしー（男の子）', leafy: 'リーフィー（女の子）' }[ws.character || 'kashi'];
-    rows.push(
-      { label: '①・④の文字サイズ', value: `${ws.textScale || 115}%` },
-      { label: 'AIアドバイスのキャラクター', value: character },
-      { label: '② カード投票の票数・投票時間', value: `${ws.budgets?.cards}票・${ws.durations?.cards}秒` },
-      { label: '⑤ アイディア投票の票数・投票時間', value: `${ws.budgets?.ideas}票・${ws.durations?.ideas}秒` },
+    // v0.39: what the settings screen shows for this workshop, and who may open it.
+    rows.unshift(
+      { label: 'ワークショップ名', value: ws.name || '' },
+      { label: 'テーマ', value: ws.theme || '' },
+      { label: 'ステータス', value: ws.status || '' },
+      { label: '終了日', value: ws.endDate ? String(ws.endDate).slice(0, 10) : '（なし）' },
+      { label: '班', value: Object.values(ws.teams || {}).map((t) => t.name).join('、') },
+      { label: '記録と企画欄の文字サイズ', value: `${ws.textScale || 115}%` },
+      { label: 'AIチャットのキャラクター', value: character },
+      { label: '投票', value: '票数・時間の制限なし' },
     );
     return rows;
+  }
+  // アクセス者一覧: administrators first, then editors and viewers.
+  accessRows(ws) {
+    const order = ['管理者', '編集者', '閲覧者'];
+    return Object.entries(ws.members || {})
+      .map(([email, m]) => ({ email, role: m.role }))
+      .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.email.localeCompare(b.email));
   }
   scheduleSettings(ws, now = Date.now()) {
     if (!this.allow || !ws?.notion || ws.deleted) return ws;
@@ -272,12 +287,22 @@ export class NotionContent {
       [heading] = await this.append(ws.notion.pageId, [block('heading_2', settingsHeading, { color: 'green_background' })]);
     const [box] = await this.append(ws.notion.pageId, [toggle(settingsToggle)], { type: 'after_block', after_block: { id: heading.id } });
     requireThat(box?.id, 'Notionへの設定の保存結果を確認できません', 502);
-    const rows = this.settingsRows(this.store.get('workshops', ws.id) || ws);
+    const latest = this.store.get('workshops', ws.id) || ws,
+      rows = this.settingsRows(latest),
+      people = this.accessRows(latest);
     const long = rows.filter((r) => r.value.length > 120 || r.value.includes('\n')),
       short = rows.filter((r) => !long.includes(r));
     await this.append(box.id, [
       block('paragraph', `更新：${stamp(Date.now()).replace('_', ' ')}（アプリで設定を保存すると、この欄を最新の内容に置き換えます）`),
       ...short.map((r) => block('paragraph', `${r.label}：${r.value || '（未設定）'}`)),
+    ]);
+    await this.append(box.id, [
+      toggle(
+        `アクセス者一覧（${people.length}人）`,
+        people.length
+          ? people.map((p) => block('bulleted_list_item', `${p.email}：${p.role}`))
+          : [block('paragraph', '（まだいません）')],
+      ),
     ]);
     if (long.length) {
       const made = await this.append(box.id, long.map((r) => toggle(r.label)));
@@ -425,14 +450,14 @@ export class NotionContent {
     }
     return created;
   }
-  async uploadImage(base64, name) {
+  async uploadImage(base64, name, type = 'image/png') {
     const upload = await this.notion.call('file_uploads', 'POST', {
       mode: 'single_part',
       filename: name,
-      content_type: 'image/png',
+      content_type: type,
     });
     const form = new FormData();
-    form.append('file', new Blob([Buffer.from(base64, 'base64')], { type: 'image/png' }), name);
+    form.append('file', new Blob([Buffer.from(base64, 'base64')], { type }), name);
     await this.notion.call(`file_uploads/${upload.id}/send`, 'POST', form);
     return upload.id;
   }
@@ -440,10 +465,12 @@ export class NotionContent {
   //
   //   ワークショップの記録
   //   ▸ A班
-  //       ▸ ① ワイガヤ（音声記録）
-  //       ▸ ② もやもやの言語化：<map centre>      → the topic tree as toggles, with votes
+  //       ▸ ① ワイガヤ（発散）
+  //           ▸ ディスカッションの記録             → the record, its pictures where they are
+  //       ▸ ② マインドマップ（収束）：<map centre>  → the topic tree as toggles, with votes
   //       ▸ デッキ＃1：<一言で言うと>
-  //           ▸ 選択したカード ▸ アイデアの輪郭 ▸ 模擬プレスリリース ▸ ペーパープロトタイプ
+  //           ▸ 選択したカード ▸ アイデアの概要 ▸ アイデアの評価 ▸ 模擬プレスリリース
+  //           ▸ ペーパープロトタイプ
   //       ▸ デッキ＃2：…
   //   ▸ B班 …
   //   ▸ ペーパープロトの投票
@@ -521,33 +548,24 @@ export class NotionContent {
       }));
     const out = [
       {
+        // The toggle only: what is in it is kept up to date piece by piece (talkPieces).
         key: 'talk',
-        title: '① ワイガヤ（音声記録）',
-        data: d.transcript || '',
-        fill: (blockId) => this.append(blockId, textBlocks(d.transcript)),
+        title: talkTitle,
+        data: 'v39',
+        fill: async (blockId) => {
+          const [made] = await this.append(blockId, [toggle(talkRecordTitle)]);
+          requireThat(made?.id, 'Notionへの記録の追加結果を確認できません', 502);
+          this.talkRecordId = made.id;
+        },
       },
       {
         key: 'map',
-        title: `② もやもやの言語化：${team.rootText || ws.theme || ''}`,
+        title: `② マインドマップ（収束）：${team.rootText || ws.theme || ''}`,
         data: nodes,
         fill: (blockId) => this.writeTree(blockId, nodes),
       },
     ];
-    if (team.graphic?.key)
-      out.push({
-        key: 'graphic',
-        title: 'グラフィックレコーディング',
-        data: team.graphic.key,
-        fill: async (blockId) =>
-          this.append(
-            blockId,
-            await this.imageBlock(
-              this.store.get('kv', `graphic:${ws.id}:${team.id}`)?.base64,
-              team.graphic.key,
-            ),
-          ),
-      });
-    const deck = (key, n, cards, discussion, imageKey, base64) => {
+    const deck = (key, n, name, cards, discussion, imageKey, base64) => {
       const lines = outlineFields
         .map(([field, label]) => [
           label,
@@ -558,8 +576,8 @@ export class NotionContent {
         .filter(([, value]) => value);
       out.push({
         key,
-        title: `デッキ＃${n}：${discussion.headline || '（一言で言うと：未入力）'}`,
-        data: { cards, lines, press: discussion.pressRelease || '', imageKey },
+        title: `${name || 'デッキ＃' + n}：${discussion.headline || '（一言で言うと：未入力）'}`,
+        data: { cards, lines, evaluation: discussion.evaluation || '', press: discussion.pressRelease || '', imageKey },
         fill: async (blockId) =>
           this.append(blockId, [
             toggle(
@@ -571,21 +589,23 @@ export class NotionContent {
                 : [block('paragraph', '（まだ選んでいません）')],
             ),
             toggle(
-              'アイデアの輪郭',
+              'アイデアの概要',
               lines.length
                 ? lines.map(([label, value]) => block('paragraph', `${label}：${value}`))
                 : [block('paragraph', '（まだありません）')],
             ),
+            toggle('アイデアの評価', textBlocks(discussion.evaluation)),
             toggle('模擬プレスリリース', textBlocks(discussion.pressRelease)),
             toggle('ペーパープロトタイプ', await this.imageBlock(base64(), imageKey)),
           ]),
       });
     };
     const card = (c) => ({ text: c.text, votes: cardVotes[c.id] || 0 });
-    const live = (key, n) =>
+    const live = (key, n, name) =>
       deck(
         key,
         n,
+        team.deckName ?? name,
         team.deck.map((cardId) => team.nodes.find((x) => x.id === cardId)).filter(Boolean).map(card),
         d,
         team.image ? hash(team.image.base64) : null,
@@ -594,11 +614,12 @@ export class NotionContent {
     const ideas = team.ideas || [];
     ideas.forEach((idea, i) => {
       // The deck being edited is written from the live board, not from its last save.
-      if (idea.id === team.activeIdeaId) live(`deck:${idea.id}`, i + 1);
+      if (idea.id === team.activeIdeaId) live(`deck:${idea.id}`, i + 1, idea.name);
       else
         deck(
           `deck:${idea.id}`,
           i + 1,
+          idea.name,
           (idea.cards || []).map(card),
           idea.discussion || {},
           idea.image?.key || null,
@@ -666,6 +687,48 @@ export class NotionContent {
       },
     ];
   }
+  // ディスカッションの記録, as pieces in order: one per paragraph and one per picture. A piece
+  // is known by its content, so words added at the end (or one picture pasted) write only the
+  // new pieces, and a long record with many pictures is written over several runs.
+  talkPieces(ws, team) {
+    const seen = new Map(),
+      out = [];
+    const add = (base, make) => {
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      out.push({ key: `${base}#${n}`, title: '', data: base, block: make });
+    };
+    for (const part of recordParts(team.discussion.transcript))
+      if (part.id)
+        add(`img:${part.id}`, async () => {
+          const stored =
+            this.store.get('kv', talkImageKey(ws.id, team.id, part.id)) ||
+            this.store.get('kv', ideaImageKey(ws.id, part.id));
+          if (!stored?.base64) return block('paragraph', `（${part.kind}：画像を読み込めませんでした）`);
+          this.spent += 2;
+          const type = stored.mime || 'image/png';
+          let upload;
+          try {
+            upload = await this.uploadImage(stored.base64, `${part.id.slice(0, 24)}.${type.split('/')[1]}`, type);
+          } catch (e) {
+            if (retryable(e)) throw e;
+            // One picture Notion refuses (too large, for example) must not stop the record.
+            return block('paragraph', `（${part.kind}：Notionに保存できませんでした）`);
+          }
+          return {
+            object: 'block',
+            type: 'image',
+            image: {
+              type: 'file_upload',
+              file_upload: { id: upload },
+              caption: rt(part.kind === '画像' ? '貼り付けた画像' : part.kind),
+            },
+          };
+        });
+      else for (const paragraph of textBlocks(part.text)) add(`p:${hash(words(paragraph))}`, async () => paragraph);
+    if (!out.length) add('empty', async () => block('paragraph', '（まだありません）'));
+    return out;
+  }
   // Bring the ▸ sections of one group (a team, or the votes) up to date. Returns true when
   // the call budget of this run is used up and the rest must wait for the next run.
   async syncSections(ws, state, group, sections) {
@@ -681,17 +744,20 @@ export class NotionContent {
       if (old?.id) await this.trash(old.id);
       const [made] = await this.place(
         group.id,
-        [toggle(s.title)],
+        // A piece of the record is the block itself; a section is a toggle that is filled.
+        [s.block ? await s.block() : toggle(s.title)],
         previous ? { type: 'after_block', after_block: { id: previous } } : { type: 'start' },
       );
       requireThat(made?.id, 'Notionへの記録の追加結果を確認できません', 502);
       // Remembered before it is filled: an interrupted write is replaced, not doubled.
-      group.sections[s.key] = { id: made.id, fp: null };
+      group.sections[s.key] = { id: made.id, fp: s.block ? fp : null };
       this.save(ws, state);
-      this.spent++;
-      await s.fill(made.id);
-      group.sections[s.key].fp = fp;
-      this.save(ws, state);
+      if (!s.block) {
+        this.spent++;
+        await s.fill(made.id);
+        group.sections[s.key].fp = fp;
+        this.save(ws, state);
+      }
       previous = made.id;
     }
     for (const key of Object.keys(group.sections))
@@ -731,7 +797,33 @@ export class NotionContent {
     for (const team of Object.values(ws.teams)) {
       const g = (rec.teams[team.id] = await group(rec.teams[team.id], team.name));
       this.save(ws, state);
-      if (await this.syncSections(ws, state, g, this.recordSections(ws, team))) return true;
+      this.talkRecordId = null;
+      const more = await this.syncSections(ws, state, g, this.recordSections(ws, team));
+      // 「① ワイガヤ（発散）」 was made (again): its 「ディスカッションの記録」 starts empty.
+      if (this.talkRecordId) {
+        g.talk = { id: this.talkRecordId, sections: {} };
+        this.save(ws, state);
+      }
+      if (more) return true;
+      const again = async () => {
+        if (g.sections.talk?.id) await this.trash(g.sections.talk.id);
+        delete g.sections.talk;
+        delete g.talk;
+        this.save(ws, state);
+      };
+      if (!g.talk?.id) {
+        // Its place is not known (an interrupted write): the section is made again next run.
+        await again();
+        return true;
+      }
+      try {
+        if (await this.syncSections(ws, state, g.talk, this.talkPieces(ws, team))) return true;
+      } catch (e) {
+        if (retryable(e)) throw e;
+        // The toggle was changed in Notion by a person: the next export makes it again.
+        await again();
+        throw e;
+      }
       after = g.id;
     }
     for (const teamId of Object.keys(rec.teams))
@@ -879,7 +971,7 @@ export class NotionContent {
     if ((body.action === 'discussion' && !p.draftOnly) || body.action === 'deck')
       return this.schedule(ws, p.teamId, 'auto', now);
     // Votes show in the record (card votes on the map, idea votes in the ranking).
-    if (body.action === 'vote' || body.action === 'timer') {
+    if (body.action === 'vote') {
       const teamId = ws.teams[p.teamId] ? p.teamId : Object.keys(ws.teams)[0];
       return teamId ? this.schedule(ws, teamId, 'auto', now) : ws;
     }

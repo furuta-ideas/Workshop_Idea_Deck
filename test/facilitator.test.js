@@ -99,7 +99,11 @@ test('相談: 質問・会話履歴・表示トピック・未保存の企画を
   assert.equal(input.screen.discussion.headline, '未保存の企画');
   assert.equal(input.screen.visible_topics.length, 1);
   assert.equal(input.screen.selected_topic.text, '地域の接点');
-  assert.match(input.systemInstructions, /リーフィー/);
+  // v0.39: a secretary and an able facilitator, in polite business Japanese.
+  assert.match(input.systemInstructions, /秘書であり、有能なファシリテーター/);
+  assert.match(input.systemInstructions, /です・ます調の敬語/);
+  assert.doesNotMatch(input.systemInstructions, /明るく親しみやすい/);
+  assert.equal(input.character, 'leafy');
   assert.equal(f.store.get('workshops', f.ws.id).teams[f.team.id].discussion.headline, '');
   assert.equal(input.responseSchema.properties.bubble_text.maxLength, 2000);
 });
@@ -173,11 +177,6 @@ test('助言: 未接続はmd基本ガイド、外部送信ゼロ・入力/ドラ
   );
   const next = await f.facilitator.advise(f.ws, f.user, f.body, now + 100001);
   assert.notEqual(next.message_id, first.message_id);
-  f.ws.timers.ideas = { endsAt: now + 200000 };
-  assert.equal(
-    (await f.facilitator.advise(f.ws, f.user, { ...f.body, phase: 'voting' }, now)).reason_code,
-    'VOTING_IN_PROGRESS',
-  );
   await assert.rejects(() => f.facilitator.advise(f.ws, f.user, { ...f.body, teamId: 'missing-team' }));
 });
 test('助言: 90秒間隔・各フェーズ自動4回、手動は別枠、承認済みAIへ最新mdとカードだけ送る', async (t) => {

@@ -22,8 +22,6 @@ function setup(t) {
   ws.teams[other.id] = other;
   ws.members[editor.email] = { role: '編集者', teamId: team.id };
   ws.members[viewer.email] = { role: '閲覧者', teamId: team.id };
-  // These checks are about the limit; a new workshop allows 100.
-  ws.budgets = { cards: 10, ideas: 10 };
   for (let i = 0; i < 7; i++)
     team.nodes.push({ id: id(), text: `気づき${i}`, parent: null, group: i % 4 });
   store.put('workshops', ws.id, ws);
@@ -37,18 +35,95 @@ function setup(t) {
   return { store, admin, editor, viewer, ws, team, other, act };
 }
 
-test('編集者は自チームから①②の投票を開始・加算・取消でき、閲覧者と他チームは拒否', (t) => {
+test('編集者はいつでも投票を加算・取消でき（開始・締切はない）、閲覧者は拒否', (t) => {
   const f = setup(t),
     target = f.team.nodes[0].id;
-  f.act(f.editor, 'timer', { phase: 'cards', teamId: f.team.id });
+  // v0.39: no timer to start; a vote is taken at once.
   let w = f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 });
   assert.equal(w.votes.cards[f.editor.email][target], 1);
   w = f.act(f.editor, 'vote', { phase: 'cards', target, delta: -1 });
-  assert.equal(w.votes.cards[f.editor.email][target], 0);
-  // v0.19: no team assignment; an editor may work in any team.
-  f.act(f.editor, 'timer', { phase: 'cards', teamId: f.other.id });
-  assert.throws(() => f.act(f.viewer, 'timer', { phase: 'cards', teamId: f.team.id }));
-  assert.throws(() => f.act(f.editor, 'timer', { phase: 'ideas', teamId: f.team.id }));
+  assert.equal(w.votes.cards[f.editor.email][target], undefined);
+  assert.throws(
+    () => f.act(f.viewer, 'vote', { phase: 'cards', target, delta: 1 }),
+    (e) => e.status === 403,
+  );
+  // The timer of earlier versions is gone.
+  assert.throws(() => f.act(f.admin, 'timer', { phase: 'cards' }), /未対応/);
+});
+
+test('班: 管理者だけが追加・名前の変更・削除でき、最後の1班は消せない', (t) => {
+  const f = setup(t);
+  let w = f.act(f.admin, 'addTeam', { name: 'C班' });
+  const added = Object.values(w.teams).find((x) => x.name === 'C班');
+  assert.ok(added);
+  w = f.act(f.admin, 'renameTeam', { teamId: added.id, name: '企画班' });
+  assert.equal(w.teams[added.id].name, '企画班');
+  assert.throws(() => f.act(f.admin, 'renameTeam', { teamId: added.id, name: ' ' }), /名前/);
+  for (const action of ['addTeam', 'renameTeam', 'removeTeam'])
+    assert.throws(
+      () => f.act(f.editor, action, { teamId: added.id, name: 'x' }),
+      (e) => e.status === 403,
+    );
+  // A picture of the team goes with it.
+  f.store.put('kv', `talk-image:${f.ws.id}:${added.id}:abcdef12`, { mime: 'image/png', base64: 'x' });
+  w = f.act(f.admin, 'removeTeam', { teamId: added.id });
+  assert.equal(w.teams[added.id], undefined);
+  assert.equal(f.store.get('kv', `talk-image:${f.ws.id}:${added.id}:abcdef12`), undefined);
+  f.act(f.admin, 'removeTeam', { teamId: f.other.id });
+  assert.throws(() => f.act(f.admin, 'removeTeam', { teamId: f.team.id }), /最後の班/);
+});
+
+test('デッキの名前: 既定は「デッキ＃n」。編集中のデッキも保存済みのデッキも名前を変えられる', (t) => {
+  const f = setup(t),
+    ids = f.team.nodes.map((n) => n.id);
+  for (const target of ids.slice(0, 2)) f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 });
+  f.act(f.editor, 'deck', { teamId: f.team.id, ids: [ids[0]] });
+  // The deck being edited has no saved entry yet: the name waits with the team.
+  let w = f.act(f.editor, 'renameDeck', { teamId: f.team.id, name: '夜間の見守り案' });
+  assert.equal(w.teams[f.team.id].deckName, '夜間の見守り案');
+  w = f.act(f.editor, 'clearIdea', { teamId: f.team.id });
+  let tm = w.teams[f.team.id];
+  assert.equal(tm.ideas[0].name, '夜間の見守り案');
+  assert.equal(tm.deckName, undefined);
+  // A saved deck that is not open is renamed where it is.
+  w = f.act(f.editor, 'renameDeck', { teamId: f.team.id, ideaId: tm.ideas[0].id, name: '見守り案 改' });
+  assert.equal(w.teams[f.team.id].ideas[0].name, '見守り案 改');
+  // An empty name is the default again.
+  w = f.act(f.editor, 'renameDeck', { teamId: f.team.id, ideaId: tm.ideas[0].id, name: '' });
+  assert.equal(w.teams[f.team.id].ideas[0].name, '');
+  w = f.act(f.editor, 'restoreIdea', { teamId: f.team.id, ideaId: tm.ideas[0].id });
+  w = f.act(f.editor, 'renameDeck', { teamId: f.team.id, ideaId: tm.ideas[0].id, name: '開いて改名' });
+  tm = w.teams[f.team.id];
+  assert.equal(tm.deckName, '開いて改名');
+  assert.equal(tm.ideas[0].name, '開いて改名');
+  assert.throws(() => f.act(f.viewer, 'renameDeck', { teamId: f.team.id, name: 'x' }));
+  assert.throws(() => f.act(f.editor, 'renameDeck', { teamId: f.team.id, ideaId: 'none', name: 'x' }));
+});
+
+test('①の記録: 画像の行を消すと画像も消える。ペーパープロトの画像はデッキに残る', (t) => {
+  const f = setup(t),
+    key = (pictureId) => `talk-image:${f.ws.id}:${f.team.id}:${pictureId}`;
+  f.store.put('kv', key('aaaaaaaa'), { mime: 'image/png', base64: 'a' });
+  f.store.put('kv', key('bbbbbbbb'), { mime: 'image/png', base64: 'b' });
+  f.store.put('kv', key('cccccccc'), { mime: 'image/png', base64: 'c' });
+  const all = '話した内容\n〔画像:aaaaaaaa〕\n続き\n〔グラレコ:bbbbbbbb〕\n〔ペーパープロト:cccccccc〕';
+  f.act(f.editor, 'discussion', { teamId: f.team.id, transcript: all });
+  // Text edits keep the pictures.
+  f.act(f.editor, 'discussion', {
+    teamId: f.team.id,
+    transcript: all.replace('続き', '続きを直した'),
+    transcriptBase: all,
+  });
+  assert.ok(f.store.get('kv', key('aaaaaaaa')));
+  const w = f.act(f.editor, 'discussion', {
+    teamId: f.team.id,
+    transcript: '話した内容\n続きを直した',
+    transcriptBase: all.replace('続き', '続きを直した'),
+  });
+  assert.equal(w.teams[f.team.id].discussion.transcript, '話した内容\n続きを直した');
+  assert.equal(f.store.get('kv', key('aaaaaaaa')), undefined);
+  assert.equal(f.store.get('kv', key('bbbbbbbb')), undefined);
+  assert.ok(f.store.get('kv', key('cccccccc')));
 });
 
 test('企画の一言・３つの特長・原稿を保存し、行数と文字数を検証する', (t) => {
@@ -77,7 +152,7 @@ test('企画の一言・３つの特長・原稿を保存し、行数と文字�
 });
 test('閲覧者は全てのデータ変更を拒否、他チームの編集も拒否', (t) => {
   const f = setup(t);
-  for (const action of ['node', 'deck', 'discussion', 'vote', 'settings', 'addTeam', 'timer'])
+  for (const action of ['node', 'deck', 'discussion', 'vote', 'settings', 'addTeam', 'renameDeck'])
     assert.throws(
       () => f.act(f.viewer, action, { teamId: f.team.id }),
       (e) => e.status === 403,
@@ -184,37 +259,30 @@ test('Notionの確認が古い・失敗・競合中でも、アプリが知っ�
     );
   }
 });
-test('投票は時間外を拒否、複数投票・取消・予算・再送を整合させる', (t) => {
+test('投票は票数の制限なし。複数投票・取消・再送を整合させ、自分の票より多くは取り消せない', (t) => {
   const f = setup(t),
     target = f.team.nodes[0].id;
-  assert.throws(
-    () => f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }),
-    (e) => e.status === 409,
-  );
-  f.act(f.admin, 'timer', { phase: 'cards' });
   const key = id();
   f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }, 0, key);
   f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }, 0, key);
   assert.equal(totals(f.store.get('workshops', f.ws.id), 'cards')[target], 1);
-  for (let i = 0; i < 9; i++) f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }, 0);
-  assert.throws(
-    () => f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }),
-    (e) => e.status === 409,
-  );
+  // v0.39: more than the 10 votes a person used to have.
+  for (let i = 0; i < 24; i++) f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 }, 0);
+  assert.equal(totals(f.store.get('workshops', f.ws.id), 'cards')[target], 25);
   f.act(f.editor, 'vote', { phase: 'cards', target, delta: -1 });
-  assert.equal(totals(f.store.get('workshops', f.ws.id), 'cards')[target], 9);
-  assert.throws(() => f.act(f.admin, 'settings', { budgets: { cards: 8 } }));
-  f.act(f.admin, 'timer', { phase: 'cards', stop: true });
+  assert.equal(totals(f.store.get('workshops', f.ws.id), 'cards')[target], 24);
+  // Another person's votes cannot be taken back.
   assert.throws(
-    () => f.act(f.editor, 'vote', { phase: 'cards', target, delta: -1 }),
+    () => f.act(f.admin, 'vote', { phase: 'cards', target, delta: -1 }),
     (e) => e.status === 409,
   );
+  assert.throws(() => f.act(f.editor, 'vote', { phase: 'cards', target, delta: 2 }));
+  assert.throws(() => f.act(f.editor, 'vote', { phase: 'cards', target: 'none', delta: 1 }));
 });
 test('デッキは得票済み・重複なし・最大5枚、取消で0票になったカードは外れる', (t) => {
   const f = setup(t),
     ids = f.team.nodes.map((n) => n.id);
   assert.throws(() => f.act(f.editor, 'deck', { teamId: f.team.id, ids: [ids[0]] }));
-  f.act(f.admin, 'timer', { phase: 'cards' });
   for (const target of ids) f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 });
   assert.throws(() => f.act(f.editor, 'deck', { teamId: f.team.id, ids: ids.slice(0, 6) }));
   assert.throws(() => f.act(f.editor, 'deck', { teamId: f.team.id, ids: [ids[0], ids[0]] }));
@@ -273,17 +341,17 @@ test('議論の再開と履歴、文字数制約、個人別投票の非公開',
   assert.equal(isolated.teams[f.other.id].discussion.transcript, '他チームの生の議論');
   assert.ok(f.act(f.admin, 'node', { teamId: f.other.id, text: 'どの班でも編集' }));
 });
-test('自チーム画像へ複数投票でき、参加者取り消しにも予算を適用', (t) => {
+test('自チーム画像へ何票でも投票でき、取り消せる', (t) => {
   const f = setup(t),
     ws = f.store.get('workshops', f.ws.id);
   ws.teams[f.team.id].image = { base64: 'test-only' };
   f.store.put('workshops', ws.id, ws);
-  f.act(f.admin, 'timer', { phase: 'ideas' });
-  for (let i = 0; i < 10; i++)
+  for (let i = 0; i < 12; i++)
     f.act(f.editor, 'vote', { phase: 'ideas', target: f.team.id, delta: 1 });
-  assert.throws(() => f.act(f.editor, 'vote', { phase: 'ideas', target: f.team.id, delta: 1 }));
   f.act(f.editor, 'vote', { phase: 'ideas', target: f.team.id, delta: -1 });
-  assert.equal(totals(f.store.get('workshops', ws.id), 'ideas')[f.team.id], 9);
+  assert.equal(totals(f.store.get('workshops', ws.id), 'ideas')[f.team.id], 11);
+  // A team without a picture cannot be voted for.
+  assert.throws(() => f.act(f.editor, 'vote', { phase: 'ideas', target: f.other.id, delta: 1 }));
 });
 
 test('マップ: 通常追加は末尾に単独、Enter同階層・Insert子、枝移動・単独化・削除・循環拒否', (t) => {
@@ -490,21 +558,19 @@ test('マップ取消: 他者のマップ更新を巻き戻さず、閲覧者・
   assert.equal(JSON.stringify(f.store.get('workshops', f.ws.id)), before);
 });
 
-test('マップ取消: 削除後に振り直した票と競合する復元は全体をロールバックし履歴を保持', (t) => {
+test('マップ取消: 削除したトピックの票は、その後に入れた票を残したまま戻る', (t) => {
   const f = setup(t),
     w = f.store.get('workshops', f.ws.id),
     teamId = f.team.id,
     [a, b] = f.team.nodes;
   w.votes.cards[f.editor.email] = { [a.id]: 5 };
-  w.timers.cards = { endsAt: Date.now() + 60000, closed: false };
   f.store.put('workshops', w.id, w);
   f.act(f.editor, 'deleteNode', { teamId, id: a.id });
+  // v0.39: votes have no limit, so votes made since the deletion never block the undo.
   for (let i = 0; i < 10; i++) f.act(f.editor, 'vote', { phase: 'cards', target: b.id, delta: 1 });
-  const before = JSON.stringify(f.store.get('workshops', w.id));
-  assert.throws(() => f.act(f.editor, 'undoMap', { teamId }), /投票と競合/);
-  assert.equal(JSON.stringify(f.store.get('workshops', w.id)), before);
-  for (let i = 0; i < 5; i++) f.act(f.editor, 'vote', { phase: 'cards', target: b.id, delta: -1 });
-  assert.ok(f.act(f.editor, 'undoMap', { teamId }).teams[teamId].nodes.some((n) => n.id === a.id));
+  const restored = f.act(f.editor, 'undoMap', { teamId });
+  assert.ok(restored.teams[teamId].nodes.some((n) => n.id === a.id));
+  assert.deepEqual(restored.votes.cards[f.editor.email], { [b.id]: 10, [a.id]: 5 });
 });
 
 test('③の文字サイズは管理者だけが決められた段階から設定できる', (t) => {
@@ -518,7 +584,6 @@ test('③の文字サイズは管理者だけが決められた段階から設�
 test('③デッキのリフレッシュ: 今のデッキを＃1として保存して空にし、＃1へ戻すと＃2も残る', (t) => {
   const f = setup(t),
     ids = f.team.nodes.map((n) => n.id);
-  f.act(f.admin, 'timer', { phase: 'cards' });
   for (const target of ids.slice(0, 3)) f.act(f.editor, 'vote', { phase: 'cards', target, delta: 1 });
   f.act(f.editor, 'deck', { teamId: f.team.id, ids: ids.slice(0, 2) });
   // Unsent edits arrive with the refresh and stay with deck #1.

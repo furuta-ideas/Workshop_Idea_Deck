@@ -2,6 +2,7 @@ import { id, imageHash, newWorkshop, newTeam, normalizeEmail, passwordHash } fro
 import { parseOutline } from './outline.js';
 import { mapActions, captureMap, recordMapUndo, removeCards, undoMap } from './map-history.js';
 import {saveIdea,clearIdea,restoreIdea,markIdeaDraft,ideaById,patchDiscussion} from './ideas.js';
+import { pictures, talkImageKey } from './record.js';
 
 export class Fault extends Error {
   constructor(status, message) {
@@ -168,7 +169,7 @@ export function mutate(store, user, wsId, body) {
     // made once per request id. They no longer need the whole workshop to be unchanged: every
     // voice-log save (every few seconds while recording) and every other team's edit used to
     // refuse them with 409. Only the workshop-wide settings keep the check.
-    if (['settings', 'addTeam'].includes(body.action))
+    if (['settings', 'addTeam', 'renameTeam', 'removeTeam'].includes(body.action))
       requireThat(
         body.revision === ws.revision,
         '別の参加者が更新しました。最新の内容を読み直してください。入力は保存されていません',
@@ -180,8 +181,7 @@ export function mutate(store, user, wsId, body) {
     if (body.action === 'vote') {
       const phase = p.phase;
       requireThat(['cards', 'ideas'].includes(phase), '投票先が不正です');
-      const timer = ws.timers[phase];
-      requireThat(timer && !timer.closed && timer.endsAt > Date.now(), '投票の受付時間外です', 409);
+      // v0.39: voting is always open and has no limit per person.
       requireThat(p.delta === 1 || p.delta === -1, '1票ずつ操作してください');
       const valid =
         phase === 'cards'
@@ -193,13 +193,11 @@ export function mutate(store, user, wsId, body) {
         teamFor(ws, user, team.id);
       }
       const ballot = (ws.votes[phase][user.email] ||= {});
-      const used = Object.values(ballot).reduce((a, b) => a + b, 0);
-      requireThat(
-        (ballot[p.target] || 0) + p.delta >= 0 && used + p.delta <= ws.budgets[phase],
-        '投票数の上限または取消可能数を超えています',
-        409,
-      );
-      ballot[p.target] = (ballot[p.target] || 0) + p.delta;
+      const next = (ballot[p.target] || 0) + p.delta;
+      requireThat(next >= 0, '取り消せる自分の票がありません', 409);
+      requireThat(next <= 999, '1つの項目に投票できるのは999票までです', 409);
+      if (next) ballot[p.target] = next;
+      else delete ballot[p.target];
     } else if (body.action === 'node') {
       const team = teamFor(ws, user, p.teamId);
       let node = team.nodes.find((n) => n.id === p.id);
@@ -403,7 +401,8 @@ export function mutate(store, user, wsId, body) {
       restoreIdea(store,ws,own,found.idea);
     } else if (body.action === 'discussion') {
       const team = teamFor(ws, user, p.teamId),
-        d = team.discussion;
+        d = team.discussion,
+        shown = pictures(d.transcript);
       if(p.draftOnly)markIdeaDraft(team);
       for (const [key, max] of Object.entries({
         transcript: 100000,
@@ -414,12 +413,21 @@ export function mutate(store, user, wsId, body) {
         how: 120,
         points: 5000,
         keywords: 500,
+        evaluation: 3000,
       }))
         if (p[key] !== undefined)
           d[key] =
             key === 'transcript' && p.transcriptBase !== undefined
               ? [...mergeLines(p.transcriptBase, text(p[key], max), d[key])].slice(-max).join('')
               : text(p[key], max);
+      // A picture whose line was deleted from the record is deleted with it. (A paper
+      // prototype belongs to its deck and stays there.)
+      if (p.transcript !== undefined) {
+        const kept = new Set(pictures(d.transcript).map((x) => x.id));
+        for (const picture of shown)
+          if (!kept.has(picture.id) && picture.kind !== 'ペーパープロト')
+            store.del('kv', talkImageKey(ws.id, team.id, picture.id));
+      }
       if (p.features !== undefined) {
         requireThat(Array.isArray(p.features) && p.features.length <= 3, '特長は３つまでです');
         d.features = p.features.map((value, i) => {
@@ -457,33 +465,6 @@ export function mutate(store, user, wsId, body) {
         requireThat(['kashi', 'leafy'].includes(p.character), 'キャラクターの指定が不正です');
         ws.character = p.character;
       }
-      for (const phase of ['cards', 'ideas']) {
-        if (p.budgets?.[phase] !== undefined) {
-          const n = p.budgets[phase];
-          requireThat(Number.isInteger(n) && n >= 1 && n <= 100, '票数は1〜100です');
-          requireThat(
-            Object.values(ws.votes[phase]).every(
-              (b) => Object.values(b).reduce((a, v) => a + v, 0) <= n,
-            ),
-            '使用済みの票数未満には変更できません',
-          );
-          ws.budgets[phase] = n;
-        }
-        if (p.durations?.[phase] !== undefined) {
-          const n = p.durations[phase];
-          requireThat(Number.isInteger(n) && n >= 10 && n <= 3600, '時間は10〜3600秒です');
-          ws.durations[phase] = n;
-        }
-      }
-    } else if (body.action === 'timer') {
-      requireThat(['cards', 'ideas'].includes(p.phase), '投票種別が不正です');
-      if (!user.admin) {
-        requireThat(p.phase === 'cards', '管理者のみ操作できます', 403);
-        teamFor(ws, user, p.teamId);
-      }
-      ws.timers[p.phase] = p.stop
-        ? { ...ws.timers[p.phase], closed: true }
-        : { endsAt: Date.now() + ws.durations[p.phase] * 1000, closed: false };
     } else if (body.action === 'addTeam') {
       requireThat(user.admin, '管理者のみ操作できます', 403);
       const t = newTeam(text(p.name, 80));
@@ -492,6 +473,33 @@ export function mutate(store, user, wsId, body) {
         '班の名前または上限を確認してください',
       );
       ws.teams[t.id] = t;
+    } else if (body.action === 'renameTeam') {
+      requireThat(user.admin, '管理者のみ操作できます', 403);
+      const team = ws.teams[p.teamId];
+      requireThat(team, '班がありません', 404);
+      const name = text(p.name, 80);
+      requireThat(name, '班の名前を入力してください');
+      team.name = name;
+    } else if (body.action === 'removeTeam') {
+      requireThat(user.admin, '管理者のみ操作できます', 403);
+      const team = ws.teams[p.teamId];
+      requireThat(team, '班がありません', 404);
+      requireThat(Object.keys(ws.teams).length > 1, '最後の班は削除できません');
+      delete ws.teams[team.id];
+      for (const member of Object.values(ws.members))
+        if (member.teamId === team.id) member.teamId = null;
+      // Its pictures go with it.
+      for (const kind of ['talk-image', 'node-image'])
+        store.db.prepare('DELETE FROM kv WHERE id LIKE ?').run(`${kind}:${ws.id}:${team.id}:%`);
+    } else if (body.action === 'renameDeck') {
+      // ③: a deck is "デッキ＃n" until someone gives it a name; an empty name is that default.
+      const team = teamFor(ws, user, p.teamId),
+        name = text(p.name ?? '', 40),
+        idea = p.ideaId ? team.ideas?.find((i) => i.id === p.ideaId) : null;
+      requireThat(!p.ideaId || idea, 'デッキがありません', 404);
+      if (idea) idea.name = name;
+      // The deck being edited keeps its name until it is saved.
+      if (!idea || idea.id === team.activeIdeaId) team.deckName = name;
     } else throw new Fault(400, '未対応の操作です');
     // A cancelled card vote can invalidate a previously selected deck.
     const counts = totals(ws, 'cards');

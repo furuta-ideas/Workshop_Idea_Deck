@@ -105,12 +105,29 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
       ws.revision++;
       data = view(ws, admin);
     } else if (path.endsWith('/apply')) {
-      if (state.onApply) state.onApply(team);
+      let added;
+      if (state.onApply) added = state.onApply(team);
       else
         team.discussion.transcript = [team.discussion.transcript, 'テスト音声のテストです。']
           .filter(Boolean)
           .join('\n');
       ws.revision++;
+      data = { ...view(ws, admin), ...(added ? { addedPicture: added } : {}) };
+    } else if (path.endsWith('/talk-image') && options.body) {
+      // A pasted picture joins the end of the record as a line of its own.
+      const pictureId = `abcd${String(calls.length).padStart(4, '0')}`;
+      team.discussion.transcript = [team.discussion.transcript, `〔画像:${pictureId}〕`]
+        .filter(Boolean)
+        .join('\n');
+      ws.revision++;
+      data = { ...view(ws, admin), addedPicture: { id: pictureId, kind: '画像' } };
+    } else if (path.endsWith('/members')) {
+      const body = JSON.parse(options.body);
+      ws.members[body.email] = { ...ws.members[body.email], role: body.role };
+      ws.revision++;
+      data = view(ws, admin);
+    } else if (path.endsWith('/export') && options.body) {
+      ws.documentSync = { queued: true, pending: true, error: null };
       data = view(ws, admin);
     } else if (path.endsWith('/content-sync')) {
       ws.documentSync = { pending: false, error: null };
@@ -207,6 +224,18 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
         const p = body.payload,
           ballot = (ws.votes[p.phase][admin.email] ||= {});
         ballot[p.target] = (ballot[p.target] || 0) + p.delta;
+        if (!ballot[p.target]) delete ballot[p.target];
+      }
+      if (body.action === 'addTeam') {
+        const added = newTeam(body.payload.name);
+        ws.teams[added.id] = added;
+      }
+      if (body.action === 'renameTeam') ws.teams[body.payload.teamId].name = body.payload.name;
+      if (body.action === 'removeTeam') delete ws.teams[body.payload.teamId];
+      if (body.action === 'renameDeck') {
+        const idea = team.ideas?.find((i) => i.id === body.payload.ideaId);
+        if (idea) idea.name = body.payload.name;
+        if (!idea || idea.id === team.activeIdeaId) team.deckName = body.payload.name;
       }
       if (body.action === 'reorderTopic') {
         const p = body.payload,
@@ -236,11 +265,6 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
         ];
       }
       if (body.action === 'discussion') Object.assign(team.discussion, body.payload);
-      if (body.action === 'timer')
-        ws.timers[body.payload.phase] = {
-          endsAt: Date.now() + 180000,
-          closed: !!body.payload.stop,
-        };
       ws.revision++;
       data = view(ws, admin);
     } else data = { ok: true };
@@ -277,7 +301,7 @@ test('DOM: 助言ボタンで会話を開き、キャラクターを選び、質
     character: 'leafy',
     bubble_text: 'この企画なら、小さな体験会から試すとよさそうです。',
   };
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   f.doc.querySelector('#headline').value = '未保存のアイデア';
   click(f, '#next-advice');
   assert.ok(f.doc.querySelector('#advice-question'),f.errors.map(e=>e.detail?.stack || e.message).join('\n'));
@@ -287,6 +311,14 @@ test('DOM: 助言ボタンで会話を開き、キャラクターを選び、質
   // The chat is a pane on the right; the green advice area and its button are gone.
   assert.equal(f.doc.querySelector('#chat-pane').hidden, false);
   assert.ok(f.doc.querySelector('#chat-pane #chat-voice'));
+  // v0.39: the heading is 「AIチャット」 alone (no character name), with 「グラレコを作成」
+  // under it; the words are polite business Japanese.
+  assert.equal(f.doc.querySelector('#chat-pane .chat-heading').textContent.replace(/×/, '').trim(), 'AIチャット');
+  assert.equal(f.doc.querySelector('#chat-pane .chat-heading .eyebrow'), null);
+  assert.match(f.doc.querySelector('#chat-pane .chat-tools #chat-graphic').textContent, /グラレコを作成/);
+  assert.match(f.doc.querySelector('.chat-welcome').textContent, /ご相談やご依頼をお書きください/);
+  assert.doesNotMatch(f.doc.querySelector('#chat-pane').textContent, /教えてね|答えるよ/);
+  assert.equal(f.doc.querySelector('#chat-send').type, 'submit');
   assert.equal(f.doc.querySelector('.ai-advice'), null);
   assert.equal(f.doc.querySelector('.chat-toggle').hidden, true);
   assert.ok(f.doc.body.classList.contains('chat-open'));
@@ -311,7 +343,8 @@ test('DOM: 助言ボタンで会話を開き、キャラクターを選び、質
   click(f, '[data-tab="1"]');
   assert.equal(f.doc.querySelector('#chat-pane').hidden, false);
   assert.equal(f.doc.querySelector('#advice-question').value, '続きの質問');
-  assert.match(f.doc.querySelector('.chat-context').textContent, /もやもやの言語化/);
+  assert.match(f.doc.querySelector('.chat-context').textContent, /マインドマップ（収束）/);
+  assert.doesNotMatch(f.doc.querySelector('#chat-log').textContent, /かっしー|リーフィー/);
   assert.match(f.doc.querySelector('#chat-log').textContent, /小さな体験会/);
   click(f, '#chat-close');
   assert.equal(f.doc.querySelector('#chat-pane').hidden, true);
@@ -409,43 +442,103 @@ test('DOM: ①の録音はONの間、区切りごとに文字にして記録へ�
   assert.match(f.team.discussion.transcript, /録音終了 [\d:]+ ―+\n#02 [\d:]+$/);
 });
 
-test('DOM: マップ投票アイコン→＋／自分だけ−、投票してもノードとスクロール位置を保持', async (t) => {
+test('DOM: PINは選んだトピックに押すたびに1票。−1で自分の票だけ取り消せ、投票してもノードとスクロール位置を保持', async (t) => {
   const f = await setup(t);
   f.team.nodes.push({ id: 'node-b', text: '別の案', parent: 'theme', group: 1 });
   f.ws.votes.cards['other@example.test'] = { 'node-b': 1 };
   f.ws.revision++;
   await f.state.poll();
-  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] [data-vote]'), null);
-  click(f, '.map-panel [data-timer="cards"]');
+  // v0.39: no VOTING TIME, no start / close buttons, no remaining count.
+  assert.equal(f.doc.querySelector('[data-timer]'), null);
+  assert.equal(f.doc.querySelector('[data-stop]'), null);
+  assert.equal(f.doc.querySelector('.vote-bar'), null);
+  assert.doesNotMatch(f.doc.querySelector('.map-panel').textContent, /VOTING TIME|残り|締切/);
+  const votes = () => f.calls.filter((c) => c.body?.action === 'vote');
+  // PIN, 色, 並列, 子 — in this order, at the bottom of the map.
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('.map-add > button:not([hidden])')].map((b) => b.textContent),
+    ['PIN', '色', '並列', '子'],
+  );
+  // Nothing selected: PIN only says what to do.
+  click(f, '#pin-fab');
   await settle();
+  assert.equal(votes().length, 0);
+  click(f, '[data-node="node-1"]');
   const node = f.doc.querySelector('[data-node="node-1"]'),
     panel = f.doc.querySelector('.map-panel'),
     scroll = f.doc.querySelector('.map-scroll');
   scroll.scrollLeft = 120;
   scroll.scrollTop = 80;
-  assert.equal(f.doc.querySelector('[data-topic-votes="node-b"] [data-delta="-1"]'), null);
-  click(f, '[data-topic-votes="node-1"] [data-delta="1"]');
+  assert.equal(f.doc.querySelector('#unpin-fab').hidden, true);
+  // Each press is one more vote: 1, 2, …
+  click(f, '#pin-fab');
   await settle();
+  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] .topic-total').textContent, '1');
+  click(f, '#pin-fab');
+  await settle();
+  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] .topic-total').textContent, '2');
+  assert.deepEqual(votes().at(-1).body.payload, { phase: 'cards', target: 'node-1', delta: 1 });
   assert.equal(f.doc.querySelector('[data-node="node-1"]'), node);
   assert.equal(f.doc.querySelector('.map-panel'), panel);
   assert.equal(scroll.scrollLeft, 120);
   assert.equal(scroll.scrollTop, 80);
-  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] .topic-total').textContent, '1');
-  assert.ok(f.doc.querySelector('[data-topic-votes="node-1"] [data-delta="-1"]'));
-  click(f, '[data-topic-votes="node-1"] [data-delta="-1"]');
+  // The red badge shows the total; −1 appears for one's own votes only.
+  assert.equal(f.doc.querySelector('#unpin-fab').hidden, false);
+  click(f, '[data-node="node-b"]');
+  assert.equal(f.doc.querySelector('[data-topic-votes="node-b"] .topic-total').textContent, '1');
+  assert.equal(f.doc.querySelector('#unpin-fab').hidden, true);
+  click(f, '[data-node="node-1"]');
+  click(f, '#unpin-fab');
   await settle();
-  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] [data-delta="-1"]'), null);
+  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] .topic-total').textContent, '1');
+  click(f, '#unpin-fab');
+  await settle();
+  assert.equal(f.doc.querySelector('[data-topic-votes="node-1"] .topic-total'), null);
+  assert.equal(f.doc.querySelector('#unpin-fab').hidden, true);
+  // ③ lists the topics that have votes.
   click(f, '[data-tab="2"]');
   assert.deepEqual(
     [...f.doc.querySelectorAll('[data-card]')].map((n) => n.dataset.card),
     ['node-b'],
   );
   assert.doesNotMatch(f.doc.querySelector('#step-content').textContent, /あなたの投票/);
-  f.ws.timers.cards.endsAt = Date.now() - 100;
-  f.ws.revision++;
-  await f.state.poll();
-  f.state.tick();
   assert.equal(f.doc.querySelector('#step-content [data-vote]'), null);
+});
+
+test('DOM: 「色」で選んだトピックの背景色を5色から選べ、「なし」で戻せる。文字色は変えない', async (t) => {
+  const f = await setup(t);
+  // Nothing selected: the palette stays closed.
+  click(f, '#color-fab');
+  await settle();
+  assert.equal(f.doc.querySelector('#color-pop').hidden, true);
+  click(f, '[data-node="node-1"]');
+  click(f, '#color-fab');
+  await settle();
+  assert.equal(f.doc.querySelector('#color-pop').hidden, false);
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('#color-pop [data-tone]')].map((b) => b.dataset.tone),
+    ['0', '1', '2', '3', '4', '5'],
+  );
+  click(f, '#color-pop [data-tone="3"]');
+  await settle();
+  const sent = f.calls.filter((c) => c.body?.action === 'node').at(-1).body.payload;
+  assert.equal(sent.id, 'node-1');
+  assert.equal(sent.group, 3);
+  assert.equal(sent.text, '地域のつながり');
+  assert.ok(f.doc.querySelector('[data-node="node-1"]').classList.contains('tone-3'));
+  // Still selected, so another colour (or none) is one more press away.
+  assert.ok(f.doc.querySelector('[data-node="node-1"]').classList.contains('selected'));
+  click(f, '#color-fab');
+  await settle();
+  click(f, '#color-pop [data-tone="0"]');
+  await settle();
+  assert.equal(f.doc.querySelector('[data-node="node-1"]').className.includes('tone-'), false);
+  // The same five colours are in the topic menu (right click / long press).
+  f.doc.querySelector('[data-node="node-1"]').dispatchEvent(
+    new f.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+  );
+  assert.equal(f.doc.querySelectorAll('#modal [data-topic-color]').length, 6);
+  assert.ok(f.doc.querySelector('#modal #vote-topic'));
 });
 
 test('DOM: ③は5枠のデッキの下に、②で票が入ったカードだけを得票の多い順に並べる', async (t) => {
@@ -470,8 +563,41 @@ test('DOM: ③は5枠のデッキの下に、②で票が入ったカードだ�
   assert.ok(panels[1].classList.contains('narrowed-cards'));
   assert.match(panels[1].querySelector('h3').textContent, /絞込み済みカード/);
   assert.equal(f.doc.querySelectorAll('[data-slot]').length, 5);
-  // The outline and the press release moved to ④.
-  assert.equal(f.doc.querySelector('#discussion-form'), null);
+  // v0.39: the outline, the press release and the paper prototype are on this step too:
+  // アイデアデッキ (always shown), then three sections that fold: ▼ → ▶.
+  assert.match(f.doc.querySelector('.casino-deck h3').textContent, /アイデアデッキ/);
+  assert.equal(f.doc.querySelector('.casino-deck [data-fold-toggle]'), null);
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('[data-fold]')].map((s) => s.querySelector('h3').textContent.replace(/\s*\d+$/, '')),
+    ['絞込み済みカード', 'アイデアの概要', 'アイデアの評価'],
+  );
+  assert.ok(f.doc.querySelector('#discussion-form #headline'));
+  assert.ok(f.doc.querySelector('#discussion-form #evaluation'));
+  const overview = f.doc.querySelector('[data-fold="overview"]');
+  assert.deepEqual(
+    [...overview.querySelectorAll('.fold-actions button')].map((b) => b.textContent.replace('✧ ', '')),
+    ['自動生成', '模擬プレスの作成', 'ペーパープロト作成'],
+  );
+  assert.equal(overview.querySelector('.fold-mark').textContent, '▼');
+  assert.equal(overview.querySelector('.fold-body').hidden, false);
+  // Folding keeps what is being typed (the section is hidden, not redrawn).
+  const headline = f.doc.querySelector('#headline');
+  headline.value = '入力中の見出し';
+  headline.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  click(f, '[data-fold-toggle="overview"]');
+  assert.equal(overview.querySelector('.fold-mark').textContent, '▶');
+  assert.equal(overview.querySelector('.fold-body').hidden, true);
+  assert.equal(overview.querySelector('[data-fold-toggle]').getAttribute('aria-expanded'), 'false');
+  assert.equal(f.doc.querySelector('#headline'), headline);
+  assert.equal(headline.value, '入力中の見出し');
+  // It stays folded when the step is opened again, and unfolds with one more press.
+  click(f, '[data-tab="1"]');
+  click(f, '[data-tab="2"]');
+  assert.equal(f.doc.querySelector('[data-fold="overview"] .fold-body').hidden, true);
+  assert.equal(f.doc.querySelector('[data-fold="cards"] .fold-body').hidden, false);
+  click(f, '[data-fold-toggle="overview"]');
+  assert.equal(f.doc.querySelector('[data-fold="overview"] .fold-body').hidden, false);
+  assert.equal(f.doc.querySelector('#headline').value, '入力中の見出し');
   assert.equal(f.doc.querySelector('#step-content [data-vote]'), null);
 });
 
@@ -708,12 +834,15 @@ test('DOM: ビルド日時をログイン・認証入力・メインに同じ固
   click(f, '[data-open-workshop]');
   await settle();
   assert.equal(f.doc.querySelector('.workspace-identity .build-info').textContent, label);
-  assert.equal(f.doc.querySelectorAll('.topbar [data-tab]').length, 5);
+  assert.equal(f.doc.querySelectorAll('.topbar [data-tab]').length, 4);
   assert.equal(f.doc.querySelector('.main .content-status'), null);
   assert.equal(f.doc.querySelector('#register-key'), null);
   assert.equal(f.doc.querySelector('#logout'), null);
   assert.equal(f.doc.querySelector('#account'), null);
-  assert.ok(f.doc.querySelector('#settings svg'));
+  // v0.39: the settings button is three sliders, drawn at a fixed square size.
+  assert.ok(f.doc.querySelector('#settings svg.settings-icon'));
+  assert.equal(f.doc.querySelector('#settings svg').getAttribute('width'), '22');
+  assert.equal(f.doc.querySelectorAll('#settings svg circle').length, 3);
   click(f, '#toggle-sidebar');
   await settle();
   assert.equal(f.doc.querySelector('.shell').classList.contains('sidebar-collapsed'), true);
@@ -728,7 +857,7 @@ test('DOM: ビルド日時をログイン・認証入力・メインに同じ固
 });
 test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議論フォームが描画される', async (t) => {
   const f = await setup(t);
-  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 5);
+  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 4);
   assert.match(f.doc.querySelector('.map-root').textContent, /画面テスト/);
   assert.ok(f.doc.querySelector('#settings'));
   click(f, '#new-topic');
@@ -741,13 +870,10 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
   f.ws.votes.cards['admin@example.test'] = Object.fromEntries(f.team.nodes.map((n) => [n.id, 1]));
   f.ws.revision++;
   await f.state.poll();
-  // ③: the deck and the voted cards only.
+  // ③: the deck, the voted cards, the outline (Who / What / How in one row) and the buttons
+  // that make the press release and the paper prototype.
   click(f, '[data-tab="2"]');
   assert.equal(f.doc.querySelectorAll('[data-card]').length, 2);
-  assert.equal(f.doc.querySelectorAll('[data-slot]').length, 5);
-  assert.equal(f.doc.querySelector('#discussion-form'), null);
-  // ④: the deck, the outline (Who / What / How in one row) and the press release button.
-  click(f, '[data-tab="3"]');
   assert.equal(f.doc.querySelectorAll('[data-slot]').length, 5);
   assert.ok(f.doc.querySelector('#discussion-form'));
   assert.equal(f.doc.querySelector('#record-discussion'), null);
@@ -758,12 +884,13 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
   );
   assert.equal(f.doc.querySelectorAll('.outline-row .feature-line').length, 3);
   assert.match(f.doc.querySelector('[data-ai="pressRelease"]').textContent, /模擬プレスの作成/);
-  // ④ has no save or preview button; it saves by itself. The paper prototype is made here,
-  // under the press release.
-  assert.match(f.doc.querySelector('#press-panel [data-ai="image"]').textContent, /ペーパープロトの作成/);
+  // ③ has no save or preview button; it saves by itself. 「自動生成」「模擬プレスの作成」
+  // 「ペーパープロト作成」 stand side by side beside 「アイデアの概要」.
+  assert.match(f.doc.querySelector('.fold-actions [data-ai="image"]').textContent, /ペーパープロト作成/);
   assert.equal(f.doc.querySelector('#preview-summary'), null);
   assert.doesNotMatch(f.doc.querySelector('#discussion-form').textContent, /記録を保存/);
-  assert.match(f.doc.querySelector('[data-ai="summarize"]').textContent, /たたき台を生成/);
+  assert.match(f.doc.querySelector('[data-ai="summarize"]').textContent, /自動生成/);
+  assert.doesNotMatch(f.doc.querySelector('#step-content').textContent, /たたき台|アイデアの輪郭/);
   assert.ok(f.doc.querySelector('#press-panel #pressRelease'));
   // The generated text is laid out as a newspaper page: the title in the masthead with a box
   // for date and team, the lead across the page, then articles with a label and a heading.
@@ -837,14 +964,30 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
   assert.equal(f.doc.querySelector('.press-paper h2').textContent, '直した見出し');
   assert.equal(f.doc.querySelector('.np-lead p').textContent, '本文を直しました。');
   assert.equal(f.doc.querySelector('.press-edit').open, false);
-  // ⑤: make the paper prototype, compare and vote.
-  click(f, '[data-tab="4"]');
+  // アイデアの評価 is typed and saved the same way.
+  const evaluation = f.doc.querySelector('#evaluation');
+  evaluation.value = '高齢の方にも使いやすいか、現場で確かめたい';
+  evaluation.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  evaluation.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.equal(
+    f.calls.filter((c) => c.path.endsWith('/action')).at(-1).body.payload.evaluation,
+    '高齢の方にも使いやすいか、現場で確かめたい',
+  );
+  // ④: compare the paper prototypes and vote. No timer, no number of votes left.
+  click(f, '[data-tab="3"]');
   assert.match(f.doc.querySelector('#step-content').textContent, /チームのアイディア/);
   assert.equal(f.doc.querySelector('[data-ai="image"]'), null);
+  assert.doesNotMatch(f.doc.querySelector('#step-content').textContent, /VOTING TIME|残り|締切/);
+  assert.equal(f.doc.querySelector('[data-timer]'), null);
   // ①: the voice log.
   click(f, '[data-tab="0"]');
   assert.ok(f.doc.querySelector('#talk-form #record-discussion'));
   assert.ok(f.doc.querySelector('#talk-form #transcript'));
+  // v0.39: no グラレコ buttons, no グラフィックレコーディング area, no 「画像を保存」 here.
+  assert.equal(f.doc.querySelector('#step-content [data-kind="graphic"]'), null);
+  assert.equal(f.doc.querySelector('.graphic-panel'), null);
+  assert.doesNotMatch(f.doc.querySelector('#step-content').textContent, /グラレコを作成|グラレコを見る|画像を保存/);
   // Sidebar: the theme on top; no workshop list box, status or version.
   // Sidebar: icon tools right under the brand, then the workshop's title (not its memo).
   assert.equal(f.doc.querySelector('.sidebar > :first-child').className, 'sidebar-tools');
@@ -859,25 +1002,29 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
   // No save buttons: ① saves what was typed as soon as the field is left.
   assert.equal(f.doc.querySelector('#save-log'), null);
   assert.equal(f.doc.querySelector('#talk-form button.primary'), null);
-  const box = f.doc.querySelector('#transcript');
+  // The record is typed in the field shown in it (the whole record is kept in #transcript).
+  assert.equal(f.doc.querySelector('#transcript').hidden, true);
+  const box = f.doc.querySelector('#record [data-record-text]');
+  assert.match(box.placeholder, /録音開始/);
   box.value = '手で書いた記録';
   box.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  assert.equal(f.doc.querySelector('#transcript').value, '手で書いた記録');
   box.dispatchEvent(new f.window.Event('change', { bubbles: true }));
   await settle();
   const logged = f.calls.filter((c) => c.path.endsWith('/action')).at(-1);
   assert.equal(logged.body.payload.transcript, '手で書いた記録');
   assert.equal(f.team.discussion.transcript, '手で書いた記録');
-  // ②: only fold / unfold / zoom show in the bar; voting uses the same bar as ⑤.
+  // ②: only fold / unfold / zoom show in the bar (no グラレコ buttons, no voting bar).
   click(f, '[data-tab="1"]');
   assert.deepEqual(
     [...f.doc.querySelectorAll('.board-actions > button, .board-actions > span:not([hidden])')].map(
       (b) => b.id,
     ),
-    ['', 'collapse-all', 'expand-all', 'zoom-out', 'zoom-label', 'fit-map', 'zoom-in'],
+    ['collapse-all', 'expand-all', 'zoom-out', 'zoom-label', 'fit-map', 'zoom-in'],
   );
   assert.equal(f.doc.querySelector('#new-topic').closest('[hidden]').className, 'map-tools-off');
-  assert.match(f.doc.querySelector('.map-panel .vote-bar').textContent, /残り.*票.*VOTING TIME/s);
-  assert.ok(f.doc.querySelector('.vote-bar [data-timer="cards"]'));
+  assert.equal(f.doc.querySelector('.map-panel .vote-bar'), null);
+  assert.equal(f.doc.querySelector('.map-panel [data-kind="graphic"]'), null);
   click(f, '[data-tab="0"]');
   assert.equal(f.doc.querySelector('#workshop-select'), null);
   assert.equal(f.doc.querySelector('.sidebar-meta'), null);
@@ -908,12 +1055,11 @@ test('DOM: 設定画面は1つの保存ボタンを上下に持ち、不要な�
   for (const selector of [
     '#save-settings-top',
     '#save-settings-bottom',
-    '#budget-cards',
-    '#budget-ideas',
-    '#vote-minutes',
     '#text-scale',
     '#ai-character',
-    '#add-team',
+    // v0.39: who may open the workshop, and the export to Notion beside 「保存」.
+    '#access-settings',
+    '#export-notion',
     '#facilitator-prompt',
     '#ai-press-prompt',
     '#ai-prompt',
@@ -922,7 +1068,30 @@ test('DOM: 設定画面は1つの保存ボタンを上下に持ち、不要な�
     '#genspark-browser-login',
   ])
     assert.ok(f.doc.querySelector(selector), selector);
+  // 「エクスポート」 is at the bottom only, left of 「保存」; without Notion it cannot be pressed.
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('.settings-savebar')].map((bar) =>
+      [...bar.querySelectorAll('button')].map((b) => b.textContent.trim()),
+    ),
+    [['保存'], ['エクスポート', '保存']],
+  );
+  assert.equal(f.doc.querySelector('#export-notion').disabled, true);
+  // The creator is the administrator; nobody changes their own role.
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('#access-settings .access-row')].map((row) => [
+      row.querySelector('.access-email').textContent,
+      row.querySelector('select').value,
+      row.querySelector('select').disabled,
+    ]),
+    [['admin@example.test（自分）', '管理者', true]],
+  );
   for (const selector of [
+    // v0.39: votes have no limit and no time; teams are managed in the sidebar.
+    '#budget-cards',
+    '#budget-ideas',
+    '#vote-minutes',
+    '#add-team',
+    '#team-name',
     '#member-form',
     '#join-url-form',
     '#join-page',
@@ -1001,7 +1170,7 @@ test('DOM: 保存済みセッションはログインを省いてワークショ
   assert.equal(f.doc.querySelectorAll('[data-tab]').length, 0);
   click(f, '[data-open-workshop]');
   await settle();
-  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 5);
+  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 4);
   // A workshop opens on ①, the voice log.
   assert.ok(f.doc.querySelector('#talk-form'));
   click(f, '#to-list');
@@ -1166,9 +1335,10 @@ test('DOM: 全体表示は折り畳みを展開し、縦横を収める縮尺を
   assert.equal(f.doc.querySelector('#mindmap').style.transform, 'scale(0.5)');
   assert.equal(f.calls.filter((c) => c.path.endsWith('/action')).length, before);
   assert.ok(f.doc.querySelector('#next-advice.chat-toggle'));
-  for (let tab = 0; tab < 5; tab++) {
+  for (const [tab, tone] of [['0', 'w'], ['1', '0'], ['2', '1'], ['3', '3']]) {
     click(f, `[data-tab="${tab}"]`);
-    assert.ok(f.doc.querySelector(`.tabbar.tab-tone-${tab ? tab - 1 : 'w'}`));
+    assert.ok(f.doc.querySelector(`.tabbar.tab-tone-${tone}`));
+    assert.equal(f.doc.querySelector('.main').dataset.step, tone);
   }
   assert.deepEqual(
     f.errors.map((e) => e.message),
@@ -1240,11 +1410,12 @@ test('DOM: 新しいタブ名、Notion未同期の明示、再同期後の編集
     documentSync: { pending: true, error: '接続を確認してください' },
   });
   const labels = [...f.doc.querySelectorAll('[data-tab]')].map((b) => b.textContent);
-  assert.match(labels[0], /①.*ワイガヤ（音声記録）/);
-  assert.match(labels[1], /②.*もやもやの言語化/);
-  assert.match(labels[2], /③.*カードで議論深耕/);
-  assert.match(labels[3], /④.*模擬プレスの作成/);
-  assert.match(labels[4], /⑤.*ペーパープロトの作成/);
+  assert.deepEqual(labels, [
+    '①ワイガヤ（発散）',
+    '②マインドマップ（収束）',
+    '③アイデアデッキ（深耕）',
+    '④ペーパープロトの作成',
+  ]);
   assert.equal(f.doc.querySelector('.main .content-status'), null);
   click(f, '#settings');
   await settle();
@@ -1357,14 +1528,18 @@ test('DOM: AIアシスタントのチップで種類付き相談を送り、候�
       { field: 'feature2', value: '誰でもすぐ使える' },
     ],
   };
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   click(f, '#next-advice');
   const chips = [...f.doc.querySelectorAll('[data-quick]')].map((b) => b.textContent);
+  // ③ helps with choosing the cards and with putting the idea into words.
   assert.ok(chips.includes('一言で言うと×3案'));
+  assert.ok(chips.includes('デッキ候補を選んで'));
+  assert.ok(chips.includes('弱点と改善案'));
   click(f, '[data-quick="headline"]');
   await settle();
   const call = f.calls.filter((c) => c.path.endsWith('/advice') && c.body.question).at(-1);
   assert.equal(call.body.intent, 'headline');
+  assert.equal(call.body.phase, 'visualization');
   assert.match(call.body.question, /一言で言うと/);
   assert.match(f.doc.querySelector('.chat-options').textContent, /駅から始まる新しい日常/);
   click(f, '[data-adopt$=":0"]');
@@ -1380,7 +1555,7 @@ test('DOM: AIアシスタントのチップで種類付き相談を送り、候�
 
 test('DOM: ③の「記録を保存」はNotion履歴への記録を依頼する', async (t) => {
   const f = await setup(t);
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   f.doc.querySelector('#headline').value = '保存する一言';
   f.doc
     .querySelector('#discussion-form')
@@ -1394,10 +1569,9 @@ test('DOM: ③の「記録を保存」はNotion履歴への記録を依頼する
 
 test('DOM: ③は既定で文字を大きくし、絞込み済みカードの＋でデッキへ追加できる', async (t) => {
   const f = await setup(t);
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   const wrap = f.doc.querySelector('.deck-discussion');
   assert.ok(wrap.classList.contains('text-scale-115'));
-  click(f, '[data-tab="2"]');
   const plus = [...f.doc.querySelectorAll('[data-add-deck]')].find((b) => !b.disabled);
   if (plus) {
     plus.click();
@@ -1406,15 +1580,19 @@ test('DOM: ③は既定で文字を大きくし、絞込み済みカードの＋
     assert.equal(call.body.action, 'deck');
     assert.ok(call.body.payload.ids.includes(plus.dataset.addDeck));
   }
-  click(f, '[data-tab="3"]');
   assert.equal(f.doc.querySelector('[data-ai="image"]').textContent.includes('ペーパープロト'), true);
 });
 
-test('DOM: ③リフレッシュで今のデッキを＃1に残して空にし、アイコンで戻れる。④はデッキごとに表示', async (t) => {
+test('DOM: ③「デッキを追加」で今のデッキを＃1に残して空にし、アイコンで戻れる。クリックで名前を変えられ、④はデッキごとに表示', async (t) => {
   const f = await setup(t);
   f.window.confirm = () => true;
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   assert.match(f.doc.querySelector('.deck-history').textContent, /デッキ＃1/);
+  // v0.39: the button that adds a deck is a stack of cards with a plus, and says so.
+  const adder = f.doc.querySelector('#new-deck');
+  assert.match(adder.textContent, /デッキを追加/);
+  assert.equal(adder.getAttribute('aria-label'), '新しいデッキを追加');
+  assert.ok(adder.querySelector('svg rect') && adder.querySelector('svg path'));
   const headline = f.doc.querySelector('#headline');
   headline.value = '最初の案';
   headline.dispatchEvent(new f.window.Event('input'));
@@ -1430,31 +1608,54 @@ test('DOM: ③リフレッシュで今のデッキを＃1に残して空にし�
   chip.click();
   await settle();
   assert.equal(f.doc.querySelector('#headline').value, '最初の案');
-  assert.equal(f.doc.querySelector('[data-deck-idea].active')?.textContent.trim(), 'デッキ＃1');
-  // ④: each deck with an image is its own entry and vote target.
+  assert.equal(f.doc.querySelector('.deck-chip.active').textContent.trim(), 'デッキ＃1');
+  assert.equal(f.calls.filter((c) => c.body?.action === 'restoreIdea').length, 1);
+  // The open deck's chip renames it (the default name is 「デッキ＃n」).
+  click(f, '.deck-chip.active[data-rename-deck]');
+  const name = f.doc.querySelector('#deck-name');
+  assert.equal(name.value, '');
+  assert.equal(name.placeholder, 'デッキ＃1');
+  name.value = '夜間の見守り案';
+  f.doc
+    .querySelector('#deck-name-form')
+    .dispatchEvent(new f.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  const renamed = f.calls.filter((c) => c.body?.action === 'renameDeck').at(-1).body.payload;
+  assert.equal(renamed.name, '夜間の見守り案');
+  assert.equal(renamed.ideaId, f.team.ideas[0].id);
+  assert.equal(f.doc.querySelector('.deck-chip.active').textContent.trim(), '夜間の見守り案');
+  assert.equal(f.doc.querySelector('#modal').open, false);
+  // Still one switch only: clicking the open deck never switched decks.
+  assert.equal(f.calls.filter((c) => c.body?.action === 'restoreIdea').length, 1);
+  // ④: each deck with an image is its own entry and vote target, under its name.
   f.team.ideas[0].image = { key: 'k1', width: 16, height: 9 };
-  f.team.ideas.push({ ...structuredClone(f.team.ideas[0]), id: 'idea-2', image: { key: 'k2', width: 16, height: 9 } });
+  f.team.ideas.push({ ...structuredClone(f.team.ideas[0]), id: 'idea-2', name: '', image: { key: 'k2', width: 16, height: 9 } });
   f.ws.revision++;
   await f.state.poll();
-  click(f, '[data-tab="4"]');
+  click(f, '[data-tab="3"]');
   await settle();
   const entries = [...f.doc.querySelectorAll('.idea')];
   assert.equal(entries.length, 2);
+  assert.match(entries[0].textContent, /夜間の見守り案/);
   assert.match(entries[1].textContent, /デッキ＃2/);
+  // Voting is always open, with no limit.
+  assert.equal(entries[1].querySelector('[data-vote="ideas"][data-delta="1"]').disabled, false);
+  assert.equal(entries[1].querySelector('[data-vote="ideas"][data-delta="-1"]').disabled, true);
   assert.equal(entries[1].querySelector('[data-vote="ideas"][data-delta="1"]').dataset.target, 'idea-2');
   assert.match(entries[0].querySelector('img').getAttribute('src'), /idea-image\?idea=/);
 });
 
-test('DOM: ①のディスカッションの記録は手入力でも保存でき、④の整理の材料になる', async (t) => {
+test('DOM: ①のディスカッションの記録は手入力でも保存でき、③の整理の材料になる', async (t) => {
   const f = await setup(t);
   f.team.discussion.transcript = '録音で話したこと';
   f.ws.revision++;
   await f.state.poll();
   click(f, '[data-tab="0"]');
   assert.equal(f.doc.querySelector('#record-discussion').disabled, false);
-  const box = f.doc.querySelector('#transcript');
+  assert.equal(f.doc.querySelector('#transcript').value, '録音で話したこと');
+  assert.equal(f.doc.querySelector('#transcript').maxLength, 100000);
+  const box = f.doc.querySelector('#record [data-record-text]');
   assert.equal(box.value, '録音で話したこと');
-  assert.equal(box.maxLength, 100000);
   box.value = '録音で話したこと\nあとから書き足したこと';
   box.dispatchEvent(new f.window.Event('input', { bubbles: true }));
   f.doc
@@ -1466,9 +1667,176 @@ test('DOM: ①のディスカッションの記録は手入力でも保存でき
   assert.equal(call.body.payload.snapshot, true);
   assert.match(call.body.payload.transcript, /あとから書き足したこと/);
   assert.match(f.team.discussion.transcript, /あとから書き足したこと/);
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   assert.equal(f.doc.querySelector('#transcript'), null);
   assert.ok(f.doc.querySelector('[data-ai="summarize"]'));
+});
+
+test('DOM: ①の記録は文章の間に画像を並べ、画像は貼り付け・追加・拡大・削除ができ、文章もその場で直せる', async (t) => {
+  const f = await setup(t);
+  f.window.confirm = () => true;
+  f.team.discussion.transcript = [
+    '最初に話したこと',
+    '〔グラレコ:aaaaaaaa11112222〕',
+    '続けて話したこと',
+    '〔ペーパープロト:bbbbbbbb11112222〕',
+  ].join('\n');
+  f.ws.revision++;
+  await f.state.poll();
+  click(f, '[data-tab="0"]');
+  const shape = () =>
+    [...f.doc.querySelector('#record').children].map((el) =>
+      el.matches('[data-record-text]') ? el.value : `${el.dataset.kind}:${el.dataset.picture}`,
+    );
+  // Text, picture, text, picture, and a place to type at the end.
+  assert.deepEqual(shape(), [
+    '最初に話したこと',
+    'グラレコ:aaaaaaaa11112222',
+    '続けて話したこと',
+    'ペーパープロト:bbbbbbbb11112222',
+    '',
+  ]);
+  const first = f.doc.querySelector('[data-picture="aaaaaaaa11112222"]');
+  assert.ok(first.querySelector('img').getAttribute('src').includes(`/talk-image?team=${f.team.id}&image=aaaaaaaa11112222`));
+  assert.equal(first.querySelector('figcaption span').textContent, 'グラレコ');
+  // Click: larger.
+  click(f, '[data-show-picture="aaaaaaaa11112222"]');
+  assert.ok(f.doc.querySelector('#modal-content img.image-large').getAttribute('src').includes('image=aaaaaaaa11112222'));
+  f.doc.querySelector('#modal-close').click();
+  // Text between the pictures is corrected where it is; the pictures keep their places.
+  const middle = f.doc.querySelectorAll('#record [data-record-text]')[1];
+  middle.value = '続けて話したこと（修正）';
+  middle.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  middle.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  await settle();
+  let saved = f.calls.filter((c) => c.body?.action === 'discussion').at(-1).body.payload;
+  assert.equal(
+    saved.transcript,
+    '最初に話したこと\n〔グラレコ:aaaaaaaa11112222〕\n続けて話したこと（修正）\n〔ペーパープロト:bbbbbbbb11112222〕',
+  );
+  assert.match(saved.transcriptBase, /^最初に話したこと\n〔グラレコ/);
+  // Deleting all of a text takes it out of the record.
+  const head = f.doc.querySelectorAll('#record [data-record-text]')[0];
+  head.value = '';
+  head.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  head.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  await settle();
+  saved = f.calls.filter((c) => c.body?.action === 'discussion').at(-1).body.payload;
+  assert.ok(saved.transcript.startsWith('〔グラレコ:aaaaaaaa11112222〕\n続けて'));
+  // 「削除」 on a picture takes its line out of the record.
+  click(f, '[data-remove-picture="aaaaaaaa11112222"]');
+  await settle();
+  saved = f.calls.filter((c) => c.body?.action === 'discussion').at(-1).body.payload;
+  assert.equal(saved.transcript, '続けて話したこと（修正）\n〔ペーパープロト:bbbbbbbb11112222〕');
+  assert.deepEqual(shape(), ['続けて話したこと（修正）', 'ペーパープロト:bbbbbbbb11112222', '']);
+  // A pasted picture is made smaller, sent, and shown at the end of the record.
+  f.window.URL.createObjectURL = () => 'blob:fixture';
+  f.window.URL.revokeObjectURL = () => {};
+  f.window.Image = class {
+    set src(_value) {
+      this.naturalWidth = 3200;
+      this.naturalHeight = 1800;
+      setTimeout(() => this.onload(), 0);
+    }
+  };
+  f.window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, drawImage() {} });
+  f.window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,QUJD';
+  const paste = (items, text = '') => {
+    const event = new f.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { items, getData: () => text } });
+    f.doc.querySelector('#record [data-record-text]').dispatchEvent(event);
+    return event;
+  };
+  const file = { kind: 'file', type: 'image/png', getAsFile: () => ({}) };
+  // Text (also text that comes with a picture of itself) is pasted as text by the browser.
+  assert.equal(paste([{ kind: 'string', type: 'text/plain' }], '文章').defaultPrevented, false);
+  assert.equal(paste([file], '表の文字').defaultPrevented, false);
+  assert.equal(paste([file]).defaultPrevented, true);
+  await settle();
+  await settle();
+  const sent = f.calls.filter((c) => String(c.path).endsWith('/talk-image')).at(-1).body;
+  assert.deepEqual(sent, { teamId: f.team.id, image: 'QUJD', width: 1600, height: 900 });
+  assert.equal(shape().length, 4);
+  assert.match(shape()[2], /^画像:abcd/);
+  assert.equal(f.doc.querySelector('.record-picture:last-of-type figcaption span').textContent, '貼り付けた画像');
+  // 「＋ 画像を追加」 does the same from a file (for tablets and phones).
+  assert.ok(f.doc.querySelector('#add-record-picture'));
+  assert.equal(f.doc.querySelector('#record-picture-file').accept, 'image/*');
+  // A viewer reads the record but cannot change it.
+  const viewer = await setup(t, '閲覧者');
+  viewer.team.discussion.transcript = '記録\n〔画像:cccccccc11112222〕';
+  viewer.ws.revision++;
+  await viewer.state.poll();
+  click(viewer, '[data-tab="0"]');
+  assert.equal(viewer.doc.querySelector('#record [data-record-text]').disabled, true);
+  assert.ok(viewer.doc.querySelector('[data-show-picture]'));
+  assert.equal(viewer.doc.querySelector('[data-remove-picture]'), null);
+  assert.equal(viewer.doc.querySelector('#add-record-picture').disabled, true);
+  assert.deepEqual(
+    [...f.errors, ...viewer.errors].map((e) => e.message),
+    [],
+  );
+});
+
+test('DOM: 班は左の一覧で管理する。空いているところで追加、開いている班の名前で変更・削除（管理者のみ）', async (t) => {
+  const f = await setup(t);
+  f.window.confirm = () => true;
+  const names = () => [...f.doc.querySelectorAll('[data-team]')].map((b) => b.textContent.replace('✎', '').trim());
+  assert.equal(f.doc.querySelector('.sidebar-teams > label').textContent, '班');
+  assert.doesNotMatch(f.doc.querySelector('.sidebar').textContent, /TEAMS/);
+  // The export button moved to the settings screen.
+  assert.equal(f.doc.querySelector('.sidebar #export-notion'), null);
+  assert.deepEqual(names(), ['A班', 'B班']);
+  const submit = async (value) => {
+    f.doc.querySelector('#team-name').value = value;
+    f.doc
+      .querySelector('#team-form')
+      .dispatchEvent(new f.window.Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+  };
+  // The empty part of the list: add.
+  click(f, '#sidebar-teams');
+  await settle();
+  assert.match(f.doc.querySelector('#modal-content h2').textContent, /班を追加/);
+  assert.equal(f.doc.querySelector('#remove-team'), null);
+  await submit('C班');
+  assert.equal(f.calls.filter((c) => c.body?.action === 'addTeam').at(-1).body.payload.name, 'C班');
+  assert.deepEqual(names(), ['A班', 'B班', 'C班']);
+  // Another team's name: switches to it (no dialog).
+  click(f, `[data-team="${Object.values(f.ws.teams)[1].id}"]`);
+  await settle();
+  assert.equal(f.doc.querySelector('#modal').open, false);
+  assert.equal(f.doc.querySelector('[data-team].active').textContent.replace('✎', '').trim(), 'B班');
+  // The open team's name: rename or delete.
+  click(f, '[data-team].active');
+  await settle();
+  assert.match(f.doc.querySelector('#modal-content h2').textContent, /名前の変更・削除/);
+  assert.equal(f.doc.querySelector('#team-name').value, 'B班');
+  await submit('企画班');
+  const renamed = f.calls.filter((c) => c.body?.action === 'renameTeam').at(-1).body.payload;
+  assert.deepEqual(renamed, { teamId: Object.values(f.ws.teams)[1].id, name: '企画班' });
+  assert.deepEqual(names(), ['A班', '企画班', 'C班']);
+  click(f, '[data-team].active');
+  await settle();
+  click(f, '#remove-team');
+  await settle();
+  assert.equal(f.calls.filter((c) => c.body?.action === 'removeTeam').length, 1);
+  assert.deepEqual(names(), ['A班', 'C班']);
+  // The screen moves to a team that still exists.
+  assert.equal(f.doc.querySelector('[data-team].active').textContent.replace('✎', '').trim(), 'A班');
+  assert.ok(f.doc.querySelector('.map-root'));
+  // An editor only switches teams: no hint, no dialog.
+  const editor = await setup(t, '編集者');
+  assert.equal(editor.doc.querySelector('.team-hint'), null);
+  click(editor, '#sidebar-teams');
+  click(editor, '[data-team].active');
+  await settle();
+  assert.ok(!editor.doc.querySelector('#modal').open);
+  assert.equal(editor.calls.some((c) => ['addTeam', 'renameTeam', 'removeTeam'].includes(c.body?.action)), false);
+  assert.deepEqual(
+    [...f.errors, ...editor.errors].map((e) => e.message),
+    [],
+  );
 });
 
 test('DOM: ①はブラウザーの音声認識を優先し、聞き取った文をまとめて記録へ送り、認識が切れても続ける', async (t) => {
@@ -1608,10 +1976,10 @@ test('DOM: ①の録音は、認識が黙って止まっても・保存に失敗
   assert.equal(f.doc.querySelector('#record-discussion').disabled, false);
 });
 
-test('DOM: Notionへはボタンを押したときだけ書き出し、グラレコは音声記録とマップから作って表示する', async (t) => {
+test('DOM: Notionへは設定画面の「エクスポート」を押したときだけ書き出し、グラレコと画像はAIチャットから作って①の記録の末尾に入る', async (t) => {
   const ai = {
     provider: 'genspark-gsk',
-    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['image'] }],
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['image', 'questions'] }],
     model: '',
   };
   const f = await setup(t, '管理者', undefined, {
@@ -1619,35 +1987,36 @@ test('DOM: Notionへはボタンを押したときだけ書き出し、グラレ
     content: true,
     notion: { enabled: true, state: 'ready' },
   });
-  // Export: one request, then the status line follows the server.
+  // v0.39: the sidebar only says what the last export did; the button is in the settings.
   assert.match(f.doc.querySelector('#export-status').textContent, /まだ書き出していません/);
-  const fetch = f.window.fetch;
-  f.window.fetch = (path, options) => {
-    if (String(path).endsWith('/export')) {
-      f.calls.push({ path, body: JSON.parse(options.body) });
-      f.ws.documentSync = { queued: true, pending: true, error: null };
-      return Promise.resolve({ ok: true, status: 200, json: async () => view(f.ws, { email: 'admin@example.test', admin: true }) });
-    }
-    return fetch(path, options);
-  };
-  // Nothing typed: the export is the only request.
+  assert.equal(f.doc.querySelector('.sidebar #export-notion'), null);
   const actions = () => f.calls.filter((c) => String(c.path).endsWith('/action'));
+  const exports = () => f.calls.filter((c) => String(c.path).endsWith('/export'));
+  // Nothing typed: the export is the only request.
+  click(f, '#settings');
+  await settle();
   const before = actions().length;
+  assert.equal(f.doc.querySelector('#export-notion').disabled, false);
   click(f, '#export-notion');
   await settle();
-  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/export')).length, 1);
+  assert.equal(exports().length, 1);
   assert.equal(actions().length, before);
+  assert.match(f.doc.querySelector('#settings-export-status').textContent, /書き出し中/);
   assert.match(f.doc.querySelector('#export-status').textContent, /書き出し中/);
-  // Text typed on ① (not saved) and an outline left as a draft on ④ are saved first, in
+  assert.match(f.doc.querySelector('.settings-save-status').textContent, /書き出しを始めました/);
+  f.doc.querySelector('#modal-close').click();
+  // Text typed on ① (not saved) and an outline left as a draft on ③ are saved first, in
   // one request, and only then exported.
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   const headline = f.doc.querySelector('#headline');
   headline.value = '書きかけの一言';
   headline.dispatchEvent(new f.window.Event('input', { bubbles: true }));
   click(f, '[data-tab="0"]');
-  const log = f.doc.querySelector('#transcript');
+  const log = f.doc.querySelector('#record [data-record-text]');
   log.value = '手で書き足した記録';
   log.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  click(f, '#settings');
+  await settle();
   const order = [];
   const tracked = f.window.fetch;
   f.window.fetch = (path, options) => {
@@ -1664,8 +2033,9 @@ test('DOM: Notionへはボタンを押したときだけ書き出し、グラレ
   assert.equal(saved.payload.headline, '書きかけの一言');
   assert.equal(f.team.discussion.transcript, '手で書き足した記録');
   assert.equal(f.team.discussion.headline, '書きかけの一言');
-  // The drafts are gone: going back to ④ shows what was saved, not an old draft.
-  click(f, '[data-tab="3"]');
+  f.doc.querySelector('#modal-close').click();
+  // The drafts are gone: going back to ③ shows what was saved, not an old draft.
+  click(f, '[data-tab="2"]');
   assert.equal(f.doc.querySelector('#headline').value, '書きかけの一言');
   click(f, '[data-tab="1"]');
   f.window.fetch = tracked;
@@ -1678,28 +2048,77 @@ test('DOM: Notionへはボタンを押したときだけ書き出し、グラレ
   await f.state.poll();
   assert.equal(f.doc.querySelector('#new-topic').disabled, false);
   assert.doesNotMatch(f.doc.querySelector('.main').textContent, /Notion APIに接続できません/);
-  // グラレコ: asked with kind=graphic; the result is shown, not sent to ⑤.
-  f.state.aiResponse = { result: { pngBase64: 'AAAA' }, proposal: 'graphic-1' };
-  f.state.onApply = (team) => (team.graphic = { key: 'g1', at: 1 });
+  // グラレコ: the button under the chat's heading. Asked with kind=graphic, saved at once
+  // (no review dialog), and put at the end of the ① record — where earlier ones stay.
+  const made = [];
+  f.state.aiResponse = { result: { pngBase64: 'AAAA' }, proposal: 'picture-1' };
+  f.state.onApply = (team) => {
+    const kind = made.length ? 'AI画像' : 'グラレコ',
+      added = { id: `9999aaa${made.length}`, kind };
+    made.push(added);
+    team.discussion.transcript = `${team.discussion.transcript}\n〔${kind}:${added.id}〕`;
+    return added;
+  };
   click(f, '[data-tab="0"]');
-  assert.equal(f.doc.querySelector('.graphic-panel'), null);
-  click(f, '[data-kind="graphic"]');
+  assert.equal(f.doc.querySelector('#step-content [data-kind="graphic"]'), null);
+  click(f, '#next-advice');
+  click(f, '#chat-graphic');
   await settle();
   await settle();
-  const asked = f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1);
+  let asked = f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1);
   assert.equal(asked.body.task, 'image');
   assert.equal(asked.body.kind, 'graphic');
-  // Saved at once: no review dialog to close by mistake.
+  assert.equal(asked.body.prompt, undefined);
   assert.equal(f.doc.querySelector('#apply-ai'), null);
-  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'graphic-1');
-  assert.ok(f.doc.querySelector('#talk-form'));
-  const picture = f.doc.querySelector('.graphic-panel img');
-  assert.ok(picture.getAttribute('src').includes('/graphic?team='));
-  assert.ok(f.doc.querySelector('.graphic-panel a[download]'));
-  assert.match(f.doc.querySelector('#modal-content h2').textContent, /グラフィックレコーディング/);
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'picture-1');
+  // In the record (which is open): the picture, after the text. Click: larger.
+  const shape = () =>
+    [...f.doc.querySelector('#record').children].map((el) =>
+      el.matches('[data-record-text]') ? el.value : `${el.dataset.kind}:${el.dataset.picture}`,
+    );
+  assert.deepEqual(shape(), ['手で書き足した記録', 'グラレコ:9999aaa0', '']);
+  // In the chat: a polite answer with the picture; a click enlarges it.
+  const answer = f.doc.querySelector('.chat-assistant');
+  assert.match(answer.textContent, /グラレコを作成し、①「ワイガヤ（発散）」のディスカッションの記録の末尾に追加しました/);
+  assert.ok(answer.querySelector('.chat-picture img').getAttribute('src').includes('image=9999aaa0'));
+  click(f, '.chat-picture');
+  assert.ok(f.doc.querySelector('#modal-content img.image-large').getAttribute('src').includes('image=9999aaa0'));
+  f.doc.querySelector('#modal-close').click();
+  // 「〜の画像を作成して」 typed in the chat makes a picture of that (kind=chat, the words as
+  // the request) instead of an answer in words, and it joins the record too.
+  const ask = async (words) => {
+    const input = f.doc.querySelector('#advice-question');
+    input.value = words;
+    input.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+    f.doc
+      .querySelector('#advice-chat-form')
+      .dispatchEvent(new f.window.Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+  };
+  await ask('受付ロボットのイラストを作成して');
+  asked = f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1);
+  assert.deepEqual(
+    [asked.body.task, asked.body.kind, asked.body.prompt],
+    ['image', 'chat', '受付ロボットのイラストを作成して'],
+  );
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/advice') && c.body.question).length, 0);
+  assert.deepEqual(shape(), ['手で書き足した記録', 'グラレコ:9999aaa0', 'AI画像:9999aaa1', '']);
+  assert.equal(f.doc.querySelectorAll('.chat-picture').length, 2);
+  assert.equal(f.doc.querySelector('#advice-question').value, '');
+  // An ordinary question is still answered in words.
+  f.state.adviceResponse = { should_speak: true, source: 'ai', character: 'kashi', bubble_text: '論点は3つございます。' };
+  await ask('このイラストの意味を教えてください');
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/ai')).length, 2);
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/advice') && c.body.question).length, 1);
+  assert.match(f.doc.querySelector('#chat-log').textContent, /論点は3つございます。/);
+  // ② has no グラレコ buttons any more.
   click(f, '[data-tab="1"]');
-  assert.ok(f.doc.querySelector('.board-actions [data-kind="graphic"]'));
-  assert.ok(f.doc.querySelector('.board-actions [data-show-graphic]'));
+  assert.equal(f.doc.querySelector('.board-actions [data-kind="graphic"]'), null);
+  assert.deepEqual(
+    f.errors.map((e) => e.message),
+    [],
+  );
 });
 
 test('DOM: 参加ページ（/j）はメール・ワークショップの番号・2桁の認証コードで入り、そのワークショップが開く', async (t) => {
@@ -1735,12 +2154,12 @@ test('DOM: 参加ページ（/j）はメール・ワークショップの番号�
   assert.deepEqual(verify.body, { challenge: 'join-1', code: '42' });
   // Logged in, and straight into the workshop (not the list).
   assert.equal(f.doc.querySelector('.workshop-list'), null);
-  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 5);
+  assert.equal(f.doc.querySelectorAll('[data-tab]').length, 4);
   // A guest's session is for that workshop only: no way back to a list of boards.
   assert.equal(f.doc.querySelector('#to-list').hidden, false);
   const guest = await setup(t, '編集者', undefined, { scope: true });
   assert.equal(guest.doc.querySelector('.workshop-list'), null);
-  assert.equal(guest.doc.querySelectorAll('[data-tab]').length, 5);
+  assert.equal(guest.doc.querySelectorAll('[data-tab]').length, 4);
   assert.equal(guest.doc.querySelector('#to-list').hidden, true);
   // The ordinary address has no number field.
   const plain = await setup(t, '編集者', { demo: false, auth: { emailOtpReady: true } });
@@ -1897,7 +2316,7 @@ test('DOM: マインドマップは、選んだトピックに画像を貼り付
   assert.equal(byText('写真もコピペで入れられます。').parent, byText('真ん中のトピック').id);
 });
 
-test('DOM: ④の「たたき台を生成」と「模擬プレスの作成」は確認ダイアログなしで画面に反映し、③はデッキに置いたカードを下段に出さない', async (t) => {
+test('DOM: ③の「自動生成」と「模擬プレスの作成」は確認ダイアログなしでアイデアの概要に反映し、デッキに置いたカードは下段に出さない', async (t) => {
   const ai = {
     provider: 'genspark-gsk',
     approved: [
@@ -1924,7 +2343,9 @@ test('DOM: ④の「たたき台を生成」と「模擬プレスの作成」は
     ['node-1'],
   );
   assert.equal(f.doc.querySelector('[data-deck-card]').dataset.deckCard, 'node-b');
-  click(f, '[data-tab="3"]');
+  // The results show although 「アイデアの概要」 was folded away.
+  click(f, '[data-fold-toggle="overview"]');
+  assert.equal(f.doc.querySelector('[data-fold="overview"] .fold-body').hidden, true);
   f.state.aiResponse = { result: { headline: '案' }, proposal: 'draft-1' };
   f.state.onApply = (team) =>
     Object.assign(team.discussion, {
@@ -1940,20 +2361,25 @@ test('DOM: ④の「たたき台を生成」と「模擬プレスの作成」は
   assert.ok(!f.doc.querySelector('#modal').open);
   assert.equal(f.doc.querySelector('#apply-ai'), null);
   assert.equal(f.calls.filter((c) => c.path.endsWith('/apply')).at(-1).body.proposal, 'draft-1');
+  assert.equal(f.doc.querySelector('[data-fold="overview"] .fold-body').hidden, false);
   assert.equal(f.doc.querySelector('#headline').value, '止まらない街を守る');
   assert.equal(f.doc.querySelector('#who').value, '自治体');
   assert.deepEqual(
     [...f.doc.querySelectorAll('.feature-line')].map((x) => x.value),
     ['夜も見守る', '判断を学ぶ', '住民が参加'],
   );
-  assert.match(f.doc.querySelector('#toast').textContent, /たたき台/);
+  assert.match(f.doc.querySelector('#toast').textContent, /アイデアの概要を書き出しました/);
   f.state.aiResponse = { result: { text: '原稿' }, proposal: 'press-1' };
-  f.state.onApply = (team) => (team.discussion.pressRelease = '【タイトル】新しい街\n本文です。');
+  f.state.onApply = (team) => {
+    team.discussion.pressRelease = '【タイトル】新しい街\n本文です。';
+  };
   click(f, '[data-ai="pressRelease"]');
   await settle();
   await settle();
   assert.equal(f.doc.querySelector('#apply-ai'), null);
-  assert.equal(f.doc.querySelector('.press-paper h2').textContent, '新しい街');
+  // The press release is put into 「アイデアの概要」, as a newspaper page.
+  assert.equal(f.doc.querySelector('[data-fold="overview"] .press-paper h2').textContent, '新しい街');
+  assert.match(f.doc.querySelector('#toast').textContent, /①のディスカッションの記録の末尾にも追加しました/);
   // While the AI worked a spinner said what was being made; it is gone when done.
   assert.match(f.doc.querySelector('#busy').textContent, /模擬プレスリリースを作成しています/);
   assert.equal(f.doc.querySelector('#busy').hidden, true);
@@ -1978,7 +2404,10 @@ test('DOM: ④の「たたき台を生成」と「模擬プレスの作成」は
   assert.equal(items[0].querySelector('.option-add').textContent, '＋');
   assert.equal(items[0].querySelector('.option-add').title, 'マップに追加');
   assert.equal(items[1].querySelector('.option-field').textContent, '一言で言うと');
-  assert.match(f.doc.querySelector('.chat-message.chat-assistant small').textContent, /かっしー/);
+  assert.equal(items[1].querySelector('.option-add').title, '③に反映');
+  // The assistant is not named after the character; the character's picture stays.
+  assert.equal(f.doc.querySelector('.chat-message.chat-assistant small').textContent, 'AIアシスタント');
+  assert.equal(f.doc.querySelector('.chat-message.chat-assistant img').getAttribute('alt'), 'かっしー');
 });
 
 test('DOM: 一覧で管理者はアーカイブ・削除・復元・完全削除ができ、作成の失敗はダイアログの上に表示される', async (t) => {
@@ -2079,10 +2508,10 @@ test('DOM: 参加ページ（/j）は、ログイン済みのブラウザーで�
     scope: true,
   });
   assert.equal(guest.doc.querySelector('#login-form'), null);
-  assert.equal(guest.doc.querySelectorAll('[data-tab]').length, 5);
+  assert.equal(guest.doc.querySelectorAll('[data-tab]').length, 4);
 });
 
-test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤に移って画像を表示する（保存に失敗したときだけ手動で保存できる）', async (t) => {
+test('DOM: ペーパープロトタイプは生成後すぐに保存され、③のアイデアの概要に入る（保存に失敗したときだけ手動で保存できる）', async (t) => {
   const ai = {
     provider: 'genspark-gsk',
     approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['image'] }],
@@ -2090,8 +2519,14 @@ test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤
   };
   const f = await setup(t, '管理者', undefined, { ai });
   f.state.aiResponse = { result: { pngBase64: 'AAAA' }, proposal: 'proto-1' };
-  f.state.onApply = (team) => (team.image = { base64: 'AAAA', width: 16, height: 9 });
-  click(f, '[data-tab="3"]');
+  f.state.onApply = (team) => {
+    team.image = { base64: 'AAAA', width: 16, height: 9 };
+    team.discussion.transcript = '話したこと\n〔ペーパープロト:cccc1111dddd2222〕';
+    return { id: 'cccc1111dddd2222', kind: 'ペーパープロト' };
+  };
+  click(f, '[data-tab="2"]');
+  assert.equal(f.doc.querySelector('#proto-figure'), null);
+  assert.match(f.doc.querySelector('.proto-empty').textContent, /ペーパープロト作成/);
   click(f, '[data-ai="image"]');
   await settle();
   await settle();
@@ -2099,13 +2534,23 @@ test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤
   assert.equal(applied.length, 1);
   assert.equal(applied[0].body.proposal, 'proto-1');
   assert.equal(f.doc.querySelector('#apply-ai'), null);
-  // On ⑤, with the new picture shown.
-  assert.ok(f.doc.querySelector('.tab.active[data-tab="4"]'));
-  assert.match(f.doc.querySelector('#modal-content h2').textContent, /ペーパープロトタイプを保存しました/);
-  assert.equal(f.doc.querySelector('#modal-content img').getAttribute('src'), 'data:image/png;base64,AAAA');
-  assert.match(f.doc.querySelector('#toast').textContent, /作成して保存しました/);
-  // If saving fails, the picture is not lost: the dialog to save it by hand appears.
+  // v0.39: still on ③, with the picture in 「アイデアの概要」 (a click enlarges it) …
+  assert.ok(f.doc.querySelector('.tab.active[data-tab="2"]'));
+  assert.ok(!f.doc.querySelector('#modal').open);
+  const figure = f.doc.querySelector('[data-fold="overview"] #proto-figure');
+  assert.ok(figure.querySelector('img').getAttribute('src').includes('/team-image?team='));
+  assert.match(f.doc.querySelector('#toast').textContent, /ペーパープロトタイプを作成しました。①のディスカッションの記録の末尾と、④の一覧にも追加しました/);
+  click(f, '#proto-figure .image-open');
+  assert.ok(f.doc.querySelector('#modal-content img.image-large'));
   f.doc.querySelector('#modal-close').click();
+  // … at the end of the ① record …
+  click(f, '[data-tab="0"]');
+  assert.equal(f.doc.querySelector('#record .record-picture').dataset.kind, 'ペーパープロト');
+  assert.ok(f.doc.querySelector('#record .record-picture img').getAttribute('src').includes('image=cccc1111dddd2222'));
+  // … and on ④, where the teams' pictures are compared.
+  click(f, '[data-tab="3"]');
+  assert.equal(f.doc.querySelectorAll('.idea').length, 1);
+  // If saving fails, the picture is not lost: the dialog to save it by hand appears.
   const fetch = f.window.fetch;
   let fail = true;
   f.window.fetch = (path, options) =>
@@ -2113,7 +2558,7 @@ test('DOM: ペーパープロトタイプは生成後すぐに保存され、⑤
       ? Promise.resolve({ ok: false, status: 503, json: async () => ({ error: '一時的に保存できません' }) })
       : fetch(path, options);
   f.state.aiResponse = { result: { pngBase64: 'BBBB' }, proposal: 'proto-2' };
-  click(f, '[data-tab="3"]');
+  click(f, '[data-tab="2"]');
   click(f, '[data-ai="image"]');
   await settle();
   await settle();
@@ -2166,13 +2611,47 @@ test('DOM: タッチ用の「並列」「子」ボタンでEnter／Insertと同�
   assert.equal(viewer.doc.querySelector('.map-add'), null);
 });
 
-test('DOM: 設定の1つの保存で、変えた項目だけを票数・投票時間・基本情報・プロンプトに反映する', async (t) => {
+test('DOM: 設定の1つの保存で、変えた項目だけを表示・基本情報・プロンプトに反映し、アクセス者一覧の権限は選んだときに変わる', async (t) => {
   const f = await setup(t);
+  // Two people came in from the join screen (editors), one is a viewer.
+  f.ws.members['guest@example.test'] = { role: '編集者', teamId: null, local: true };
+  f.ws.members['reader@example.test'] = { role: '閲覧者', teamId: null };
+  f.ws.revision++;
+  await f.state.poll();
   click(f, '#settings');
   await settle();
   const set = (selector, value) => (f.doc.querySelector(selector).value = value);
-  set('#budget-cards', '50');
-  set('#vote-minutes', '7');
+  // アクセス者一覧: administrators first, then editors, then viewers.
+  const rows = () =>
+    [...f.doc.querySelectorAll('#access-settings .access-row')].map((row) => [
+      row.querySelector('select').dataset.member,
+      row.querySelector('select').value,
+    ]);
+  assert.deepEqual(rows(), [
+    ['admin@example.test', '管理者'],
+    ['guest@example.test', '編集者'],
+    ['reader@example.test', '閲覧者'],
+  ]);
+  assert.deepEqual(
+    [...f.doc.querySelector('[data-member="guest@example.test"]').options].map((o) => o.value),
+    ['管理者', '編集者', '閲覧者'],
+  );
+  const guest = f.doc.querySelector('[data-member="guest@example.test"]');
+  guest.value = '閲覧者';
+  guest.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.deepEqual(f.calls.filter((c) => String(c.path).endsWith('/members')).at(-1).body, {
+    email: 'guest@example.test',
+    role: '閲覧者',
+  });
+  assert.equal(f.ws.members['guest@example.test'].role, '閲覧者');
+  assert.match(f.doc.querySelector('.settings-save-status').textContent, /guest@example\.test の権限を「閲覧者」に変更しました/);
+  const reader = f.doc.querySelector('[data-member="reader@example.test"]');
+  reader.value = '管理者';
+  reader.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.equal(f.ws.members['reader@example.test'].role, '管理者');
+  set('#text-scale', '150');
   set('#meta-name', '新しい名前');
   set('#ai-prompt', '新しいプロンプト');
   const before = f.calls.length;
@@ -2180,10 +2659,8 @@ test('DOM: 設定の1つの保存で、変えた項目だけを票数・投票�
   await settle();
   const sent = f.calls.slice(before).filter((c) => c.body);
   const settingsCall = sent.find((c) => c.body.action === 'settings');
-  assert.equal(settingsCall.body.payload.budgets.cards, 50);
-  assert.equal(settingsCall.body.payload.budgets.ideas, undefined);
-  assert.equal(settingsCall.body.payload.durations.cards, 420);
-  assert.equal(settingsCall.body.payload.durations.ideas, 420);
+  // v0.39: no numbers of votes and no voting time.
+  assert.deepEqual(settingsCall.body.payload, { textScale: 150 });
   assert.equal(sent.find((c) => c.path.endsWith('/meta')).body.name, '新しい名前');
   assert.equal(sent.find((c) => c.path === '/api/ai/settings').body.imagePrompt, '新しいプロンプト');
   assert.equal(sent.some((c) => c.path === '/api/facilitator'), false);

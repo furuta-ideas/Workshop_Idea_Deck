@@ -4608,3 +4608,489 @@ dialog #toast {
     bottom: 14px;
   }
 }
+
+/* ---- v0.39 ---------------------------------------------------------------- */
+/* Settings button: three sliders, drawn square. */
+#settings {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+#settings svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+/* 班: the empty part of the list adds one (administrators). */
+.sidebar-teams {
+  flex: 1;
+  min-height: 90px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sidebar-teams[data-manage] {
+  cursor: copy;
+}
+.sidebar-teams[data-manage] .team-switch button {
+  cursor: pointer;
+}
+.team-edit {
+  font-style: normal;
+  font-size: 12px;
+  color: #5d8a70;
+}
+.team-hint {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border: 1px dashed #c3d3c3;
+  border-radius: 9px;
+  color: #7e8c80;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.sidebar-teams[data-manage]:hover .team-hint {
+  border-color: #5d8a70;
+  color: #315e47;
+  background: #eef4ea;
+}
+.sidebar-collapsed .team-hint,
+.sidebar-collapsed .team-edit {
+  display: none;
+}
+/* ① the record: text that can be edited, with its pictures in between. */
+.talk-view .record {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  height: max(260px, calc(100dvh - 300px));
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  font-size: calc(13px * var(--text-scale, 1.15));
+  line-height: 1.7;
+}
+.record .record-text {
+  flex: none;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 1.9em;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+}
+.record .record-text:focus {
+  outline: 2px solid #1678cb55;
+  background: #f7fbff;
+}
+.record .record-text:last-child {
+  flex: 1 0 auto;
+  min-height: 5.5em;
+}
+.record-picture {
+  flex: none;
+  margin: 0;
+  max-width: 640px;
+}
+.record-picture .image-open,
+.proto-figure .image-open,
+.chat-picture {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+.record-picture img,
+.proto-figure img,
+.chat-picture img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.record-picture figcaption,
+.proto-figure figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px 0;
+  color: #6f7f73;
+  font-size: 11px;
+}
+/* ② a topic with a background colour keeps dark text, whatever its level. */
+.mindmap .topic-box > .node.tone-1,
+.tone-swatch.tone-1 {
+  background: #bfe6b0;
+}
+.mindmap .topic-box > .node.tone-2,
+.tone-swatch.tone-2 {
+  background: #ffd29a;
+}
+.mindmap .topic-box > .node.tone-3,
+.tone-swatch.tone-3 {
+  background: #b3d9ff;
+}
+.mindmap .topic-box > .node.tone-4,
+.tone-swatch.tone-4 {
+  background: #dccbf7;
+}
+.mindmap .topic-box > .node.tone-5,
+.tone-swatch.tone-5 {
+  background: #ffc1d3;
+}
+.mindmap .topic-box > .node.tone-6 {
+  background: #aee5dc;
+}
+.mindmap .topic-box > .node.tone-7 {
+  background: #dedcae;
+}
+.mindmap .topic-box > .node[class*='tone-'] {
+  color: #1c2330;
+  border: 1px solid #0002;
+  border-radius: 6px;
+  padding: 2px 10px;
+}
+.tone-swatch {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 2px solid #0002;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.tone-swatch.tone-0 {
+  background: #fff;
+  color: #56635a;
+  font-size: 10px;
+  font-weight: 700;
+}
+.colors .tone-swatch {
+  width: 28px;
+  height: 28px;
+}
+.colors .tone-swatch[aria-pressed='true'] {
+  outline: 2px solid #1678cb;
+  outline-offset: 2px;
+}
+.map-add {
+  align-items: flex-end;
+}
+.map-add .color-pop {
+  position: absolute;
+  right: 0;
+  bottom: 62px;
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 28px #0004;
+}
+.map-add .color-pop[hidden] {
+  display: none;
+}
+.map-add .color-pop .tone-swatch {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  box-shadow: none;
+  color: #56635a;
+}
+.map-add #pin-fab {
+  background: #d95143;
+}
+.map-add .fab-mini {
+  width: 34px;
+  height: 34px;
+  font-size: 12px;
+  background: #fff;
+  color: #b3392c;
+  border: 2px solid #d95143;
+}
+.map-add .fab-mini[hidden] {
+  display: none;
+}
+/* Votes: a red badge with white bold figures, as on the cards in ③. */
+.topic-total {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 20px;
+  color: #fff;
+  background: #d95143;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 2px 6px #a0282830;
+}
+/* ③ sections that fold away (▼ / ▶). */
+.fold-section {
+  margin-bottom: 14px;
+}
+.fold-title {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.fold-toggle h3 {
+  margin: 0;
+}
+.fold-mark {
+  display: inline-block;
+  width: 1.1em;
+  font-size: 12px;
+  color: #4b7262;
+}
+.fold-body[hidden] {
+  display: none;
+}
+.fold-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.fold-actions button {
+  min-width: 0;
+  white-space: nowrap;
+}
+.deck-workspace .fold-section {
+  margin-bottom: 0;
+}
+.deck-sheet .fold-body {
+  padding: 14px 18px 18px;
+  display: grid;
+  gap: 10px;
+}
+.deck-sheet .fold-body > * {
+  min-width: 0;
+}
+.deck-sheet .press-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.deck-sheet .press-empty,
+.deck-sheet .proto-empty {
+  margin: 0;
+}
+.proto-figure {
+  margin: 0;
+  max-width: 900px;
+}
+.deck-sheet .evaluation {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 7.5em;
+  resize: vertical;
+}
+/* ③ the button that adds a deck: a stack of cards and a plus. */
+.deck-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px 4px 8px;
+  border: 1px dashed #fff3c4;
+  border-radius: 999px;
+  background: #ffffff24;
+  color: #fff7da;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.deck-add svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.deck-add:hover:not(:disabled) {
+  background: #ffffff40;
+  border-style: solid;
+}
+.deck-add:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+button.deck-chip.active {
+  cursor: pointer;
+}
+button.deck-chip.active:disabled {
+  cursor: default;
+  opacity: 1;
+}
+/* AI chat: the グラレコ button under the heading, pictures in the answers, one row of chips. */
+#chat-pane .chat-tools {
+  display: flex;
+  gap: 8px;
+}
+#chat-pane .chat-tools button {
+  font-size: 12px;
+  padding: 6px 12px;
+}
+#chat-pane .chat-picture {
+  margin-top: 8px;
+}
+#chat-pane .quick-prompts {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  flex: none;
+}
+#chat-pane .quick-prompts .chip {
+  flex: none;
+  white-space: nowrap;
+}
+#chat-pane form {
+  flex: none;
+}
+#chat-pane .chat-log {
+  min-height: 60px;
+}
+#chat-pane .chat-send-row button {
+  min-height: 40px;
+  touch-action: manipulation;
+}
+#chat-pane #chat-send {
+  min-width: 120px;
+}
+/* A short screen (a tablet with its keyboard up): the field shrinks, 「送信」 stays in view. */
+@media (max-height: 520px) {
+  #chat-pane {
+    padding: 8px 12px;
+  }
+  #chat-pane .character-chat {
+    gap: 5px;
+  }
+  #chat-pane textarea {
+    min-height: 52px;
+  }
+  #chat-pane .chat-context,
+  #chat-pane .chat-tools {
+    display: none;
+  }
+}
+/* Settings: アクセス者一覧 and the export button beside 「保存」. */
+.access-list {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+.access-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+}
+.access-email {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.access-email small {
+  color: #7e8c80;
+  margin-left: 4px;
+}
+.access-row select {
+  width: auto;
+  min-width: 110px;
+  flex: none;
+}
+.settings-savebar {
+  flex-wrap: wrap;
+}
+.settings-savebar .export-notion {
+  min-width: 0;
+  background: #fff;
+  color: #173f39;
+  border: 1px solid #173f39;
+}
+.settings-savebar .export-notion:disabled {
+  opacity: 0.5;
+}
+#settings-export-status {
+  font-size: 11px;
+  color: #6f7f73;
+}
+/* v0.39 adjustments after looking at the screens. */
+/* The three buttons beside 「アイデアの概要」: one row, one size. */
+.fold-actions .primary,
+.fold-actions .generate-button,
+.fold-actions .press-button,
+.fold-actions .visualize-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+/* The buttons at the bottom of the map stay clear of the 「AIチャット」 button. */
+.map-add {
+  bottom: 80px;
+}
+@media (max-width: 900px) {
+  .map-add {
+    bottom: 74px;
+    gap: 8px;
+  }
+  .team-hint {
+    display: none;
+  }
+}
+/* ① the record fills the height that is left; the note under it does not touch it. */
+.talk-view .record {
+  height: max(260px, calc(100dvh - 235px));
+}
+.talk-view .record + .row {
+  margin-top: 8px;
+}
+#chat-pane .quick-prompts {
+  scrollbar-width: none;
+}
+#chat-pane .quick-prompts::-webkit-scrollbar {
+  display: none;
+}
+/* Labels for screen readers are placed absolutely: inside the step they must scroll with
+   it, not make the whole page taller. */
+.main[data-step] #step-content {
+  position: relative;
+}

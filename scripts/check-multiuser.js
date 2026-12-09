@@ -134,7 +134,6 @@ try {
       };
     }),
   );
-  await act(admin, 'timer', { phase: 'cards' });
 
   const expected = teamIds.map(() => ({ topics: [], voice: [], fields: {} }));
   let working = true;
@@ -260,7 +259,7 @@ try {
     if (lostTopics.length) problems.push(`${team.name}: トピック${lostTopics.length}件が消えた`);
     if (lostVoice.length) problems.push(`${team.name}: 音声記録${lostVoice.length}件が消えた`);
     if (!team.image) problems.push(`${team.name}: ペーパープロトがない`);
-    if (!team.graphic) problems.push(`${team.name}: グラレコがない`);
+    if (!/〔グラレコ:/.test(team.discussion.transcript)) problems.push(`${team.name}: グラレコがない`);
     if (!team.discussion.pressRelease) problems.push(`${team.name}: 模擬プレスがない`);
     if (!team.deck.length) problems.push(`${team.name}: デッキがない`);
   });

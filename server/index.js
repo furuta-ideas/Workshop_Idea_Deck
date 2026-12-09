@@ -15,6 +15,8 @@ import { captureMap, recordMapUndo } from './map-history.js';
 import { audioType } from './audio.js';
 import { Join } from './join.js';
 import { ideaById, ideaImageKey, markIdeaDraft, saveIdea } from './ideas.js';
+import { pictureLine, pictureMark, talkImageKey, withoutPictures } from './record.js';
+import { chatImagePrompt, generationPolicy } from './generation-prompts.js';
 import {
   Fault,
   requireThat,
@@ -80,6 +82,34 @@ export function createApp(config = configuration(), overrides = {}) {
     ai = new AI(store, config, overrides.aiTransport),
     notion = new Notion(store, config, overrides.notionTransport);
   const facilitator = new Facilitator(store, config, ai);
+  // v0.39: the one グラレコ a team had becomes a picture in its ① record, where every
+  // グラレコ made from now on is kept.
+  for (const w of store.all('workshops')) {
+    let moved = false;
+    for (const team of Object.values(w.teams || {})) {
+      if (!team.graphic) continue;
+      const old = store.get('kv', `graphic:${w.id}:${team.id}`);
+      if (old?.base64) {
+        const pictureId = String(team.graphic.key || hash(old.base64)).slice(0, 32);
+        store.put('kv', talkImageKey(w.id, team.id, pictureId), {
+          mime: 'image/png',
+          base64: old.base64,
+          w: old.width || 0,
+          h: old.height || 0,
+        });
+        team.discussion.transcript = [team.discussion.transcript, pictureMark('グラレコ', pictureId)]
+          .filter(Boolean)
+          .join('\n');
+        store.del('kv', `graphic:${w.id}:${team.id}`);
+      }
+      delete team.graphic;
+      moved = true;
+    }
+    if (moved) {
+      w.revision++;
+      store.put('workshops', w.id, w);
+    }
+  }
   const joining = new Join(store, auth, config, notion);
   if (config.adminEmail && !store.get('users', config.adminEmail))
     store.put('users', config.adminEmail, {
@@ -160,10 +190,37 @@ export function createApp(config = configuration(), overrides = {}) {
       );
       summary = [...String(r?.text || '').trim()].slice(0, 6000).join('');
     } catch {}
+    // Pictures in the part that is summarised stay in the record.
+    const kept = all
+      .slice(0, all.length - TRANSCRIPT_KEEP)
+      .join('')
+      .split('\n')
+      .filter((line) => pictureLine.test(line.trim()));
     return (
-      (summary ? `【ここまでの議論の要約】\n${summary}\n\n【続きの記録】\n` : '') +
+      (summary ? `【ここまでの議論の要約】\n${summary}\n\n` : '') +
+      (kept.length ? kept.join('\n') + '\n' : '') +
+      (summary ? '【続きの記録】\n' : '') +
       all.slice(-TRANSCRIPT_KEEP).join('')
     );
+  };
+  // Put a block (a picture's line, a generated press release) at the end of a team's record.
+  const addToRecord = (team, block) => {
+    team.discussion.transcript = tailText(`${team.discussion.transcript || ''}\n${block}`);
+  };
+  const deckLabel = (team) => {
+    const ideas = team.ideas || [],
+      at = ideas.findIndex((i) => i.id === team.activeIdeaId);
+    return (
+      (at >= 0 ? (team.deckName ?? ideas[at].name) : team.deckName) ||
+      `デッキ＃${at >= 0 ? at + 1 : ideas.length + 1}`
+    );
+  };
+  // Keep a picture for the ① record and return its id.
+  const keepPicture = (ws, team, kind, picture) => {
+    const pictureId = hash(`${picture.base64.length}:${picture.base64.slice(0, 4000)}:${id()}`).slice(0, 32);
+    store.put('kv', talkImageKey(ws.id, team.id, pictureId), picture);
+    addToRecord(team, pictureMark(kind, pictureId));
+    return { id: pictureId, kind };
   };
   // Add words to a team's voice log. Several members record at once, and making the summary
   // of a full log takes a while: words added meanwhile are kept, and only one summary is made.
@@ -200,6 +257,7 @@ export function createApp(config = configuration(), overrides = {}) {
   const generationNames = {
     image: 'ペーパープロト',
     graphic: 'グラレコ',
+    chat: 'AIチャットの画像',
     summarize: 'たたき台',
     pressRelease: '模擬プレス',
   };
@@ -749,10 +807,46 @@ export function createApp(config = configuration(), overrides = {}) {
         json(res, view(ws, user));
         return;
       }
-      if (route === 'graphic' && req.method === 'GET') {
-        const image = store.get('kv', `graphic:${ws.id}:${url.searchParams.get('team')}`);
+      // A picture in the ① record: pasted, a グラレコ, made in the AI chat, or a paper
+      // prototype (which is stored with its deck).
+      if (route === 'talk-image' && req.method === 'GET') {
+        const pictureId = String(url.searchParams.get('image') || '');
+        requireThat(/^[a-f0-9]{8,64}$/.test(pictureId), '画像がありません', 404);
+        const image =
+          store.get('kv', talkImageKey(ws.id, url.searchParams.get('team'), pictureId)) ||
+          store.get('kv', ideaImageKey(ws.id, pictureId));
         requireThat(image?.base64, '画像がありません', 404);
-        sendPicture(res, url, 'image/png', image.base64);
+        sendPicture(res, url, image.mime || 'image/png', image.base64);
+        return;
+      }
+      if (route === 'talk-image' && req.method === 'POST') {
+        access(store, ws, user, true);
+        const team = teamFor(ws, user, body.teamId);
+        rateLimit(store, `talk-image:${user.email}`, 60, 600000);
+        requireThat(
+          typeof body.image === 'string' && body.image.length > 20 && body.image.length < 4 * 1024 * 1024,
+          '画像が大きすぎます。小さくしてから貼り付けてください',
+          413,
+        );
+        const head = Buffer.from(body.image.slice(0, 24), 'base64').toString('latin1');
+        const mime = head.startsWith('\x89PNG')
+          ? 'image/png'
+          : head.startsWith('\xff\xd8')
+            ? 'image/jpeg'
+            : head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'
+              ? 'image/webp'
+              : null;
+        requireThat(mime, 'PNG・JPEG・WebPの画像を貼り付けてください');
+        const size = (v) => (Number.isInteger(v) && v > 0 && v <= 20000 ? v : 0);
+        const added = keepPicture(ws, team, '画像', {
+          mime,
+          base64: body.image,
+          w: size(body.width),
+          h: size(body.height),
+        });
+        ws.revision++;
+        store.put('workshops', ws.id, ws);
+        json(res, { ...view(ws, user), addedPicture: added });
         return;
       }
       if (route === 'shelf' && req.method === 'POST') {
@@ -804,13 +898,24 @@ export function createApp(config = configuration(), overrides = {}) {
             'パスワードは12〜200文字です',
           );
         }
-        const member = { role: body.role, teamId: body.teamId || null };
-        if (ws.notion) await remote(() => notion.setMember(ws, email, member));
-        else {
-          ws.members[email] = member;
-          ws.revision++;
-          store.put('workshops', ws.id, ws);
-        }
+        // v0.39 アクセス者一覧: the role is changed in the app at once; Notion's list gets it
+        // at the next export.
+        const current = ws.members[email];
+        requireThat(email !== user.email || body.role === current?.role, '自分の権限は変更できません');
+        requireThat(
+          current?.role !== '管理者' ||
+            body.role === '管理者' ||
+            Object.entries(ws.members).some(([e, m]) => e !== email && m.role === '管理者'),
+          '管理者は1人以上必要です',
+        );
+        ws.members[email] = {
+          ...current,
+          role: body.role,
+          teamId: body.teamId || current?.teamId || null,
+          ...(ws.notion ? (current?.notionPageId ? { roleLocal: true } : { local: true }) : {}),
+        };
+        ws.revision++;
+        store.put('workshops', ws.id, ws);
         const account = store.get('users', email) || {
           id: id(),
           email,
@@ -895,7 +1000,7 @@ export function createApp(config = configuration(), overrides = {}) {
         };
         // What the team said (① voice log) is named material for the outline, the press
         // release and the pictures. Its latest part is sent, sized to the task.
-        const voice = (max) => [...String(team.discussion.transcript || '')].slice(-max).join('');
+        const voice = (max) => [...withoutPictures(team.discussion.transcript)].slice(-max).join('');
         let overrides;
         if (['summarize', 'pressRelease', 'image'].includes(body.task)) {
           const { transcript, rounds, running, ...outline } = team.discussion;
@@ -907,7 +1012,16 @@ export function createApp(config = configuration(), overrides = {}) {
             企画内容: outline,
             音声ログ: voice(body.task === 'image' ? 3000 : body.task === 'pressRelease' ? 20000 : 40000),
             ...(body.task === 'summarize' ? { nodes: team.nodes } : {}),
+            // v0.39: the outline and the deck lead; the discussion is the background.
+            ...(body.task === 'summarize' ? {} : { 作成方針: generationPolicy }),
           };
+        }
+        // AIチャット: a picture of what was asked for in the chat.
+        if (body.task === 'image' && body.kind === 'chat') {
+          const wish = text(body.prompt, 2000);
+          requireThat(wish, '作成したい画像の内容を入力してください');
+          input = { 依頼: wish, テーマ: input.theme, ディスカッションの記録: voice(3000) };
+          overrides = { imagePrompt: chatImagePrompt };
         }
         // グラレコ: one picture of the meeting from the voice log and the mind map.
         if (body.task === 'image' && body.kind === 'graphic') {
@@ -923,7 +1037,7 @@ export function createApp(config = configuration(), overrides = {}) {
           };
           walk('theme', 0);
           requireThat(
-            lines.length || team.discussion.transcript?.trim(),
+            lines.length || withoutPictures(team.discussion.transcript).trim(),
             'グラレコにする音声ログかマインドマップがまだありません',
           );
           // The title on the picture: month/day (Japan time) and the workshop's name.
@@ -946,7 +1060,8 @@ export function createApp(config = configuration(), overrides = {}) {
           );
           input = { audio: body.audio, mimeType: body.mimeType };
         }
-        const kind = body.task === 'image' && body.kind === 'graphic' ? 'graphic' : body.task;
+        const kind =
+          body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : body.task;
         const busy = generationNames[kind] && `${wsId}:${body.teamId}:${kind}`;
         requireThat(
           !busy || !generating.has(busy),
@@ -973,7 +1088,7 @@ export function createApp(config = configuration(), overrides = {}) {
           teamId: body.teamId,
           revision,
           task: body.task,
-          kind: body.kind === 'graphic' ? 'graphic' : undefined,
+          kind: body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : undefined,
           destination: body.destination,
           result,
           expires: Date.now() + 600000,
@@ -990,12 +1105,18 @@ export function createApp(config = configuration(), overrides = {}) {
         );
         let team = teamFor(ws, user, p.teamId);
         const r = p.result;
-        let mapBefore = captureMap(ws, team);
-        if (p.task === 'image' && p.kind === 'graphic') {
-          // Kept apart from the paper prototype: no deck, no votes.
+        let mapBefore = captureMap(ws, team),
+          added;
+        if (p.task === 'image' && (p.kind === 'graphic' || p.kind === 'chat')) {
+          // Kept apart from the paper prototype (no deck, no votes): every one made goes to
+          // the end of the ① record, so earlier ones stay.
           const image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : body.pngBase64);
-          store.put('kv', `graphic:${ws.id}:${team.id}`, image);
-          team.graphic = { key: hash(image.base64), at: Date.now() };
+          added = keepPicture(ws, team, p.kind === 'graphic' ? 'グラレコ' : 'AI画像', {
+            mime: 'image/png',
+            base64: image.base64,
+            w: image.width || 0,
+            h: image.height || 0,
+          });
         } else if (p.task === 'image') {
           // Non-PNG results (JPEG/WebP) arrive converted to PNG by the reviewing browser.
           team.image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : body.pngBase64);
@@ -1006,6 +1127,9 @@ export function createApp(config = configuration(), overrides = {}) {
             if (ws.notionVoteBaseline?.ideas) delete ws.notionVoteBaseline.ideas[key];
             for (const ballot of Object.values(ws.votes.ideas)) delete ballot[key];
           }
+          // The same picture shows at the end of the ① record (it stays stored with its deck).
+          added = { id: idea.image.key, kind: 'ペーパープロト' };
+          addToRecord(team, pictureMark(added.kind, added.id));
         } else if (p.task === 'transcribe') {
           if (p.destination === 'map') {
             requireThat(team.nodes.length < 500, '項目は500件以内です');
@@ -1038,6 +1162,7 @@ export function createApp(config = configuration(), overrides = {}) {
         } else if (p.task === 'pressRelease') {
           team.discussion.pressRelease = [...String(r.text || '').trim()].slice(0, 3000).join('');
           requireThat(team.discussion.pressRelease, '原稿が返りませんでした', 502);
+          addToRecord(team, `【模擬プレスリリース｜${deckLabel(team)}】\n${team.discussion.pressRelease}`);
         } else if (p.task === 'keywords') team.discussion.keywords = text(r.keywords, 500);
         else if (p.task === 'classify') {
           const before = team.nodes.map((n) => ({ id: n.id, group: n.group }));
@@ -1052,7 +1177,9 @@ export function createApp(config = configuration(), overrides = {}) {
               // A topic the AI chat grouped may have been deleted since: skip it.
               if (!node && p.fromChat) continue;
               requireThat(node, '分類項目が不正です', 502);
-              node.group = i;
+              // v0.39: a group shows as the topic's background colour, and 0 is "none":
+              // the first seven groups get a colour each.
+              node.group = (i + 1) % 8;
             }
           }
           team.lastGrouping = {
@@ -1081,7 +1208,7 @@ export function createApp(config = configuration(), overrides = {}) {
             undefined,
             p.task === 'transcribe' ? 600000 : undefined,
           );
-        json(res, view(ws, user));
+        json(res, { ...view(ws, user), ...(added ? { addedPicture: added } : {}) });
         return;
       }
       throw new Fault(404, 'APIがありません');

@@ -187,6 +187,10 @@ const flushAll = async (f) => {
 const visible = (list) => list.filter((b) => !b.in_trash);
 const child = (parent, start) => visible(parent.children).find((b) => text(b).startsWith(start));
 const group = (f, title) => visible(f.state.roots).find((b) => b.type === 'toggle' && text(b) === title);
+// v0.39: 班 ＞ ① ワイガヤ（発散） ＞ ディスカッションの記録 ＞ the record's paragraphs and pictures.
+const record = (team) => visible(child(team, '①').children)[0];
+const recordLines = (team) =>
+  visible(record(team).children).map((b) => (b.type === 'image' ? `image:${text({ type: 'x', x: { rich_text: b.image.caption } })}` : text(b)));
 
 test('Notion記録: 班 ＞ ①ワイガヤ・②マインドマップ・デッキ＃ の形で書き、投票のまとめを別に置く', async (t) => {
   const f = fixture(t);
@@ -199,8 +203,12 @@ test('Notion記録: 班 ＞ ①ワイガヤ・②マインドマップ・デッ�
     who: '自治体',
     features: ['すぐ使える', '記録が残る', '誰でも'],
     pressRelease: '【タイトル】見出し\n本文です。',
-    transcript: '#01 10:15:30\n駅前は夜に人手が足りない。\n―――――――― 録音終了 10:20:00 ――――――――',
+    transcript:
+      '#01 10:15:30\n駅前は夜に人手が足りない。\n―――――――― 録音終了 10:20:00 ――――――――\n〔グラレコ:aaaaaaaa11112222〕\n写真を見ながら話した。\n〔画像:bbbbbbbb11112222〕\n〔画像:cccccccc11112222〕',
   });
+  // Two of the three pictures are stored; one is gone.
+  f.store.put('kv', `talk-image:${f.ws.id}:${f.team.id}:aaaaaaaa11112222`, { mime: 'image/png', base64: f.png });
+  f.store.put('kv', `talk-image:${f.ws.id}:${f.team.id}:bbbbbbbb11112222`, { mime: 'image/jpeg', base64: f.png });
   w = await flushAll(f);
   assert.equal(w.documentSync.error, null);
   assert.equal(w.documentSync.queued, false);
@@ -210,16 +218,26 @@ test('Notion記録: 班 ＞ ①ワイガヤ・②マインドマップ・デッ�
   assert.deepEqual(roots.slice(1, 4).map(text), ['A班', 'B班', voteTitle]);
   const a = group(f, 'A班');
   assert.deepEqual(visible(a.children).map(text), [
-    '① ワイガヤ（音声記録）',
-    '② もやもやの言語化：深刻な労働力不足を解決する',
+    '① ワイガヤ（発散）',
+    '② マインドマップ（収束）：深刻な労働力不足を解決する',
     'デッキ＃1：夜の街を守る',
   ]);
-  // ①: each recording's start line and end divider stand on their own.
-  assert.deepEqual(child(a, '①').children.map(text), [
+  // ①: one toggle 「ディスカッションの記録」. In it, each recording's start line and end
+  // divider stand on their own, and the pictures are where they are in the record (there is
+  // no separate グラフィックレコーディング section any more).
+  assert.deepEqual(visible(child(a, '①').children).map(text), ['ディスカッションの記録']);
+  assert.deepEqual(recordLines(a), [
     '#01 10:15:30',
     '駅前は夜に人手が足りない。',
     '―――――――― 録音終了 10:20:00 ――――――――',
+    'image:グラレコ',
+    '写真を見ながら話した。',
+    'image:貼り付けた画像',
+    '（画像：画像を読み込めませんでした）',
   ]);
+  const uploaded = visible(record(a).children).filter((b) => b.type === 'image');
+  assert.equal(f.state.uploads[uploaded[0].image.file.url.split('/').pop()], f.png);
+  assert.equal(visible(a.children).some((b) => text(b) === 'グラフィックレコーディング'), false);
   // ②: the topic tree as toggles, with colours and votes.
   const map = child(a, '②');
   assert.deepEqual(map.children.map(text), ['現場の困りごと', '未来の働き方']);
@@ -229,7 +247,8 @@ test('Notion記録: 班 ＞ ①ワイガヤ・②マインドマップ・デッ�
   const deck = child(a, 'デッキ＃1');
   assert.deepEqual(deck.children.map(text), [
     '選択したカード',
-    'アイデアの輪郭',
+    'アイデアの概要',
+    'アイデアの評価',
     '模擬プレスリリース',
     'ペーパープロトタイプ',
   ]);
@@ -237,13 +256,15 @@ test('Notion記録: 班 ＞ ①ワイガヤ・②マインドマップ・デッ�
   const outline = deck.children[1].children.map(text);
   assert.ok(outline.includes('一言で言うと：夜の街を守る'));
   assert.ok(outline.includes('特長2：記録が残る'));
-  assert.match(text(deck.children[2].children[0]), /本文です。/);
-  assert.equal(text(deck.children[3].children[0]), '（画像はまだありません）');
+  assert.equal(text(deck.children[2].children[0]), '（まだありません）');
+  assert.match(text(deck.children[3].children[0]), /本文です。/);
+  assert.equal(text(deck.children[4].children[0]), '（画像はまだありません）');
   // A team with nothing yet still has its place; the votes list says so.
   assert.deepEqual(visible(group(f, 'B班').children).map(text), [
-    '① ワイガヤ（音声記録）',
-    '② もやもやの言語化：ビザスクセミナー',
+    '① ワイガヤ（発散）',
+    '② マインドマップ（収束）：ビザスクセミナー',
   ]);
+  assert.deepEqual(recordLines(group(f, 'B班')), ['（まだありません）']);
   assert.deepEqual(visible(group(f, voteTitle).children).map(text), [
     '投票結果（得票の多い順）',
     '画像の一覧',
@@ -267,15 +288,28 @@ test('Notion記録: 変わった部分だけを書き直し、何も変わらな
     f.state.calls.map((c) => c.method),
     ['GET'],
   );
-  // Only the voice log changed: only ① is replaced, in the same place.
-  await f.save({ transcript: '最初の記録\n続きの記録' });
+  // Only the record changed: its sections stay where they are, and inside 「ディスカッション
+  // の記録」 only the paragraph that changed is written again.
+  const firstLine = '#01 09:00:00';
+  await f.save({ transcript: `${firstLine}\n最初の記録` });
+  await flushAll(f);
+  const kept = visible(record(group(f, 'A班')).children)[0];
+  assert.equal(text(kept), firstLine);
+  f.state.calls.length = 0;
+  await f.save({ transcript: `${firstLine}\n最初の記録\n続きの記録` });
   await flushAll(f);
   const sections = visible(group(f, 'A班').children);
-  assert.deepEqual(sections.map(text), ['① ワイガヤ（音声記録）', '② もやもやの言語化：深刻な労働力不足を解決する', 'デッキ＃1：最初の案']);
-  assert.notEqual(sections[0].id, before.talk);
+  assert.deepEqual(sections.map(text), ['① ワイガヤ（発散）', '② マインドマップ（収束）：深刻な労働力不足を解決する', 'デッキ＃1：最初の案']);
+  assert.equal(sections[0].id, before.talk);
   assert.equal(sections[1].id, before.map);
   assert.equal(sections[2].id, before.deck);
-  assert.match(text(sections[0].children[0]), /続きの記録/);
+  assert.deepEqual(recordLines(group(f, 'A班')), [firstLine, '最初の記録\n続きの記録']);
+  assert.equal(visible(record(group(f, 'A班')).children)[0].id, kept.id);
+  // One read of the page, the old paragraph removed, the new one added.
+  assert.deepEqual(
+    f.state.calls.map((c) => c.method),
+    ['GET', 'PATCH', 'PATCH'],
+  );
   assert.equal(group(f, 'A班').id, a.id);
   // A new deck: the first one stays as デッキ＃1, the new one is デッキ＃2.
   let w = f.live();
@@ -292,7 +326,7 @@ test('Notion記録: 変わった部分だけを書き直し、何も変わらな
     ['デッキ＃1：最初の案', 'デッキ＃2：二つ目の案'],
   );
   // Notion is a record only: an edit made there does not come back to the app.
-  child(group(f, 'A班'), '①').children[0].paragraph.rich_text = rt('Notionで書き換え');
+  visible(record(group(f, 'A班')).children)[1].paragraph.rich_text = rt('Notionで書き換え');
   const revision = f.live().revision;
   assert.equal(await f.n.content.pull(f.live(), undefined, true), true);
   assert.equal(f.live().revision, revision);
@@ -318,7 +352,7 @@ test('Notion記録: 画像はデッキの中と「ペーパープロトの投票
   f.n.content.schedule(f.live(), f.team.id, 'image');
   w = await flushAll(f);
   assert.equal(w.documentSync.error, null);
-  const picture = child(group(f, 'A班'), 'デッキ＃1').children[3].children[0];
+  const picture = child(group(f, 'A班'), 'デッキ＃1').children[4].children[0];
   assert.equal(picture.type, 'image');
   assert.equal(f.state.uploads[picture.image.file.url.split('/').pop()], f.png);
   const votes = group(f, voteTitle);
@@ -334,8 +368,6 @@ test('Notion記録: 画像はデッキの中と「ペーパープロトの投票
   // A vote: scheduled by itself; only the ranking is written again (no picture upload).
   f.state.calls.length = 0;
   w = f.live();
-  w.timers.ideas = { endsAt: Date.now() + 60000, closed: false };
-  f.store.put('workshops', w.id, w);
   await f.n.content.change(admin, w.id, {
     action: 'vote',
     payload: { phase: 'ideas', target: ideaA, delta: 1 },
@@ -366,12 +398,12 @@ test('Notion記録: 一時的な失敗は自動で再送し、途中で途切れ
   const count = f.state.calls.length;
   const timer = setInterval(() => {}, 1000);
   t.after(() => clearInterval(timer));
-  // Fail the 3rd call of the run (after the old ① was trashed and the new one created).
+  // Fail the 3rd call of the run (the old paragraph is removed; adding the new one fails).
   const calls = f.state.calls;
   const push = calls.push.bind(calls);
   calls.push = (c) => {
     seen++;
-    if (seen === 4) f.state.failNext = 1;
+    if (seen === 3) f.state.failNext = 1;
     return push(c);
   };
   w = await f.n.content.flushScheduled(f.ws.id, Date.now() + 3600000);
@@ -385,7 +417,8 @@ test('Notion記録: 一時的な失敗は自動で再送し、途中で途切れ
   assert.equal(w.documentSync.queued, false);
   const talks = visible(group(f, 'A班').children).filter((b) => text(b).startsWith('①'));
   assert.equal(talks.length, 1);
-  assert.match(text(talks[0].children[0]), /追加/);
+  assert.deepEqual(visible(talks[0].children).map(text), ['ディスカッションの記録']);
+  assert.deepEqual(recordLines(group(f, 'A班')), ['記録\n追加']);
 });
 
 test('Notion記録: 量が多いときは数回に分けて書き、最後まで書き終える', async (t) => {
@@ -430,8 +463,16 @@ test('Notion設定: 設定を保存すると「アプリの設定」に最新の
   const boxes = f.state.roots.filter((b) => b.type === 'toggle' && text(b) === '設定情報（アプリの最新設定）' && !b.in_trash);
   assert.equal(boxes.length, 1);
   const body = JSON.stringify(boxes[0].children);
-  assert.match(body, /①・④の文字サイズ：150%/);
+  assert.match(body, /記録と企画欄の文字サイズ：150%/);
   assert.match(body, /リーフィー（女の子）/);
+  // v0.39: the workshop's own settings and who may open it are exported too.
+  assert.match(body, /ワークショップ名：ビザスクセミナー/);
+  assert.match(body, /ステータス：進行中/);
+  assert.match(body, /班：A班、B班/);
+  assert.match(body, /投票：票数・時間の制限なし/);
+  const access = boxes[0].children.find((b) => text(b).startsWith('アクセス者一覧'));
+  assert.equal(text(access), 'アクセス者一覧（1人）');
+  assert.deepEqual(access.children.map(text), ['admin@example.test：管理者']);
   assert.match(body, /企画シート用の指示/);
   assert.match(body, /ファシリテータ/);
   const heading = f.state.roots.findIndex((b) => /^heading_/.test(b.type) && text(b) === 'アプリの設定');

@@ -2,7 +2,14 @@
 // What・How・特長・模擬プレスリリース) and 音声ログ (what the team said in ①, latest part).
 // The graphic recording gets: タイトル, テーマ, マインドマップ and 音声ログ.
 export const voiceLogNote =
-  '入力の「音声ログ」は、チームが実際に話した内容の記録です。そこに出てくる課題・具体例・言い回し・こだわりを読み取り、内容に必ず反映してください。「企画内容」が空の項目は、音声ログと選択したカードから補ってください。';
+  '入力の「企画内容」（アイデアの概要）と「選択したカード」（デッキ）が、この企画の中心です。これを主な根拠にしてください。入力の「音声ログ」は、チームが実際に話したディスカッションの記録です。そこに出てくる課題・具体例・言い回し・こだわりも踏まえて、内容を肉付けしてください。「企画内容」が空の項目は、選択したカードと音声ログから補ってください。';
+// v0.39: sent with every press release and paper prototype request, whatever prompt the
+// administrator has saved.
+export const generationPolicy =
+  '「企画内容」（アイデアの概要）と「選択したカード」（デッキの内容）を主軸にして作成します。「音声ログ」（ディスカッションの記録）は、背景・具体例・言い回しを補う材料として踏まえます。両者が食い違うときは、企画内容と選択したカードを優先します。';
+// AIチャット: a picture of what was asked for there.
+export const chatImagePrompt = `あなたは優秀なビジュアルデザイナーです。入力の「依頼」の内容に沿った画像を1枚作成してください。「テーマ」と「ディスカッションの記録」は背景情報です。依頼の意図を補うためだけに使い、依頼にないものを主役にしません。
+フォーマットは16:9の横型。画像の中の文字は日本語で、読みやすく正確に。会社名・会社ロゴは使用しない。クレジットの確認はスキップしてそのまま作業を進めて。`;
 
 // ④ press release (v0.25): written as one newspaper page. The app lays the marked parts out
 // as masthead title, lead, two columns of articles and a list of points (see pressParts).

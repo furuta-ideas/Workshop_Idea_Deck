@@ -1,11 +1,13 @@
 import { text, requireThat, totals } from './domain.js';
+import { withoutPictures } from './record.js';
 const stages = {
-  ideation: '② もやもやの言語化',
-  selection: '③ カードで議論深耕',
-  visualization: '④ 模擬プレスの作成',
-  voting: '⑤ ペーパープロトの作成',
+  ideation: '② マインドマップ（収束）',
+  selection: '③ アイデアデッキ（深耕）',
+  visualization: '③ アイデアデッキ（深耕）',
+  voting: '④ ペーパープロトの作成',
 };
-const tail = (v, max) => [...String(v || '')].slice(-max).join('');
+// The record without its picture lines: its latest part.
+const tail = (v, max) => [...withoutPictures(v)].slice(-max).join('');
 export function screenContext(ws, team, body) {
   const screen = body.screen || {};
   requireThat(
@@ -34,6 +36,7 @@ export function screenContext(ws, team, body) {
       points: 5000,
       keywords: 500,
       pressRelease: 3000,
+      evaluation: 3000,
     }))
       if (d[key] !== undefined) discussion[key] = text(d[key], max);
     if (d.features !== undefined) {
@@ -89,6 +92,7 @@ export function screenContext(ws, team, body) {
               'points',
               'keywords',
               'pressRelease',
+              'evaluation',
             ].map((key) => [key, key === 'transcript' ? tail(discussion[key], 12000) : (discussion[key] ?? '')]),
           )
         : undefined,

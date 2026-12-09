@@ -262,6 +262,7 @@ export function newTeam(name) {
       how: '',
       points: '',
       keywords: '',
+      evaluation: '',
       rounds: [],
     },
     image: null,
@@ -277,10 +278,10 @@ export function newWorkshop(name, email) {
     revision: 1,
     theme: name,
     teams: { [team.id]: team },
+    // The person who made it is its administrator.
+    createdBy: email,
     members: { [email]: { role: '管理者', teamId: team.id } },
-    budgets: { cards: 100, ideas: 100 },
-    durations: { cards: 300, ideas: 300 },
-    timers: { cards: null, ideas: null },
+    // v0.39: votes have no limit and no time window (budgets, durations and timers are gone).
     votes: { cards: {}, ideas: {} },
     notion: null,
     dirty: false,
