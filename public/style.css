@@ -5254,3 +5254,55 @@ button.deck-chip.active:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- v0.40.1: four tabs share the whole bar; each caption on one line, larger --------- */
+.tabbar {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.topbar .tab {
+  font-size: 16px;
+  gap: 8px;
+}
+.tabbar .tab .step {
+  font-size: 20px;
+}
+.tabbar .tab-name {
+  white-space: nowrap;
+}
+.tabbar .tab-detail,
+.tabbar .tab:first-child .tab-detail {
+  display: inline;
+  font-size: 0.88em;
+}
+@media (max-width: 1250px) {
+  .topbar .tab {
+    font-size: 14px;
+    gap: 5px;
+  }
+  .tabbar .tab .step {
+    font-size: 17px;
+  }
+}
+/* Narrow screens (and the AI chat open beside the work): the part in brackets may go under
+   the name, so the name itself stays readable. */
+@media (max-width: 1000px) {
+  .topbar .tab {
+    font-size: 12px;
+  }
+  .tabbar .tab-name {
+    white-space: normal;
+  }
+  .tabbar .tab-detail,
+  .tabbar .tab:first-child .tab-detail {
+    display: block;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 800px) {
+  .topbar .tab {
+    font-size: 10px;
+  }
+  .tabbar .tab .step {
+    font-size: 14px;
+  }
+}
