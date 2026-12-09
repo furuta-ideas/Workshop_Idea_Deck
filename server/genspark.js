@@ -1,5 +1,6 @@
 import { Fault, requireThat } from './domain.js';
 import { audioType, extractTranscript } from './audio.js';
+import { evaluationPrompt } from './evaluation.js';
 
 const origin = 'https://www.genspark.ai';
 const schemas = {
@@ -248,7 +249,9 @@ export class Genspark {
     const instruction =
       task === 'pressRelease'
         ? setting.pressReleasePrompt
-        : payload.mode === 'compact'
+        : task === 'evaluate'
+          ? evaluationPrompt
+          : payload.mode === 'compact'
           ? '次のtranscriptはワークショップの議論の文字起こしです。誰が何を課題と感じ、どんなアイデア・根拠・結論・未解決の論点が出たかを落とさずに、日本語の箇条書きで3000字以内に圧縮してください。固有名詞と数字は残します。{"text":"…"} の形式のJSONのみを出力してください。'
         : payload.mode === 'facilitation'
           ? `${payload.systemInstructions}\nresponseSchemaに厳密に従うJSONのみを出力してください。`

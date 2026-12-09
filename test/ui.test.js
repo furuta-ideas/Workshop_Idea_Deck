@@ -2665,3 +2665,83 @@ test('DOM: 設定の1つの保存で、変えた項目だけを表示・基本�
   assert.equal(sent.find((c) => c.path === '/api/ai/settings').body.imagePrompt, '新しいプロンプト');
   assert.equal(sent.some((c) => c.path === '/api/facilitator'), false);
 });
+
+test('DOM: ③の「自動評価」は100点満点の合計→良い点→4つの切り口の点数つきアドバイスの順に、見やすく表示する', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['evaluate'] }],
+    model: '',
+  };
+  const f = await setup(t, '管理者', undefined, { ai });
+  click(f, '[data-tab="2"]');
+  const section = () => f.doc.querySelector('[data-fold="evaluation"]');
+  // Before: what the button will do, and the button beside the heading.
+  assert.equal(f.doc.querySelector('#assessment'), null);
+  assert.match(section().querySelector('.assessment-empty').textContent, /各25点・100点満点/);
+  assert.match(section().querySelector('.fold-actions [data-ai="evaluate"]').textContent, /自動評価/);
+  f.state.aiResponse = { result: { scores: {} }, proposal: 'evaluation-1' };
+  f.state.onApply = (team) => {
+    team.discussion.assessment = {
+      total: 68,
+      scores: { urgency: 21, value: 18, clarity: 17, business: 12 },
+      summary: '課題は切実です。事業の広がりを示すと、さらに伸びます。',
+      good: ['夜間の見守りという場面が具体的です。', '住民が参加できる点が<独自>です。'],
+      advice: {
+        urgency: '困っている人数を1地区で確かめましょう。',
+        value: '今の巡回との差を数字で書き足しましょう。',
+        clarity: '「一言で言うと」を20字以内にしましょう。',
+        business: '費用を払う相手を自治体以外にも挙げましょう。',
+      },
+      at: Date.UTC(2026, 11, 9, 4, 0),
+    };
+  };
+  // It shows although the section was folded away.
+  click(f, '[data-fold-toggle="evaluation"]');
+  click(f, '[data-ai="evaluate"]');
+  await settle();
+  await settle();
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1).body.task, 'evaluate');
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).at(-1).body.proposal, 'evaluation-1');
+  assert.equal(f.doc.querySelector('#apply-ai'), null);
+  assert.equal(section().querySelector('.fold-body').hidden, false);
+  const page = f.doc.querySelector('#assessment');
+  // 1. the total out of 100, 2. what is good, 3. advice per point of view with its score.
+  assert.deepEqual(
+    [...page.children].map((el) => el.className),
+    ['assessment-total', 'assessment-good', 'assessment-advice'],
+  );
+  assert.equal(page.querySelector('.assessment-number').textContent, '68');
+  assert.match(page.querySelector('.assessment-max').textContent, /100点/);
+  assert.equal(page.querySelector('.assessment-total progress').value, 68);
+  assert.match(page.querySelector('.assessment-summary').textContent, /課題は切実です/);
+  assert.equal(page.querySelector('.assessment-good h4').textContent, '良い点');
+  assert.deepEqual(
+    [...page.querySelectorAll('.assessment-good li')].map((li) => li.textContent),
+    ['夜間の見守りという場面が具体的です。', '住民が参加できる点が<独自>です。'],
+  );
+  assert.equal(page.querySelector('.assessment-advice h4').textContent, '点数を伸ばすためのアドバイス');
+  assert.deepEqual(
+    [...page.querySelectorAll('.assessment-axis')].map((a) => [
+      a.querySelector('.axis-name').textContent,
+      a.querySelector('.axis-score').textContent,
+      a.querySelector('progress').value,
+      a.querySelector('p').textContent,
+    ]),
+    [
+      ['① 課題の切実さ', '21 / 25点', 21, '困っている人数を1地区で確かめましょう。'],
+      ['② 価値の大きさ', '18 / 25点', 18, '今の巡回との差を数字で書き足しましょう。'],
+      ['③ 価値の伝わり易さ', '17 / 25点', 17, '「一言で言うと」を20字以内にしましょう。'],
+      ['④ 事業の大きさ', '12 / 25点', 12, '費用を払う相手を自治体以外にも挙げましょう。'],
+    ],
+  );
+  // No inline styles (the page's security policy refuses them): the bars are <progress>.
+  assert.equal(page.querySelector('[style]'), null);
+  assert.match(f.doc.querySelector('#toast').textContent, /68点 \/ 100点/);
+  // The notes typed by hand stay below it.
+  assert.ok(section().querySelector('#evaluation'));
+  assert.match(section().querySelector('.evaluation-label').textContent, /評価メモ/);
+  assert.deepEqual(
+    f.errors.map((e) => e.message),
+    [],
+  );
+});

@@ -1960,10 +1960,33 @@ function cardDeckView() {
   <div class="deck-discussion deck-sheet idea-sheet press-sheet ${scaleClass()}"><form id="discussion-form">${foldSection('overview', 'アイデアの概要', actions, overview, 'overview-section')}${foldSection(
     'evaluation',
     'アイデアの評価',
-    '',
-    `<label class="sr-only" for="evaluation">アイデアの評価</label><textarea id="evaluation" data-draft="evaluation" class="evaluation" rows="5" maxlength="3000" placeholder="このアイデアをどう評価するかを書きます。例：良い点・懸念点・誰がどれだけ喜ぶか・実現のハードル・次に確かめたいこと"${disabled(canEdit)}>${esc(d.evaluation || '')}</textarea><p class="save-hint">入力した内容は自動で保存します。AIチャットの「弱点と改善案」も参考にできます。</p>`,
+    `<div class="row fold-actions"><button type="button" data-ai="evaluate" class="primary" title="アイデアの概要と選んだカードを中心に、4つの切り口（各25点・100点満点）で評価します"${disabled(canEdit)}>✧ 自動評価</button></div>`,
+    `${assessmentView(d.assessment)}<label class="evaluation-label" for="evaluation">評価メモ（自由に書き足せます）</label><textarea id="evaluation" data-draft="evaluation" class="evaluation" rows="3" maxlength="3000" placeholder="評価を受けて気づいたこと、次に確かめたいことなどを書き残せます"${disabled(canEdit)}>${esc(d.evaluation || '')}</textarea><p class="save-hint">入力した内容は自動で保存します。</p>`,
     'evaluation-section',
   )}</form></div>`;
+}
+// ③ アイデアの評価: the four points of view, 25 points each (see server/evaluation.js).
+const evaluationAxes = [
+  ['urgency', '課題の切実さ'],
+  ['value', '価値の大きさ'],
+  ['clarity', '価値の伝わり易さ'],
+  ['business', '事業の大きさ'],
+];
+// The evaluation as a page: the total out of 100 first, then what is good, then advice for
+// each point of view with its score.
+function assessmentView(e) {
+  if (!e)
+    return '<p class="muted assessment-empty">「自動評価」を押すと、このアイデアを「課題の切実さ」「価値の大きさ」「価値の伝わり易さ」「事業の大きさ」の4つの切り口（各25点・100点満点）で評価し、良い点と、点数を伸ばすためのアドバイスをここに表示します。</p>';
+  const when = new Date(e.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return `<article class="assessment" id="assessment" aria-label="アイデアの評価">
+    <header class="assessment-total"><div class="assessment-score"><span class="assessment-number">${e.total}</span><span class="assessment-max">/ 100点</span></div><div class="assessment-head"><span class="eyebrow">総合評価</span><progress class="assessment-bar" max="100" value="${e.total}" aria-label="総合評価 ${e.total}点 / 100点"></progress>${e.summary ? `<p class="assessment-summary">${esc(e.summary)}</p>` : ''}<small class="muted">${esc(when)} に評価（${esc(activeDeckName())}）。概要やデッキを直したら、もう一度「自動評価」を押すと更新できます。</small></div></header>
+    ${e.good?.length ? `<section class="assessment-good"><h4>良い点</h4><ul>${e.good.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></section>` : ''}
+    <section class="assessment-advice"><h4>点数を伸ばすためのアドバイス</h4><div class="assessment-axes">${evaluationAxes
+      .map(
+        ([key, name], i) =>
+          `<article class="assessment-axis" data-axis="${key}"><header><span class="axis-name">${['①', '②', '③', '④'][i]} ${name}</span><span class="axis-score"><strong>${e.scores?.[key] ?? 0}</strong> / 25点</span></header><progress class="assessment-bar" max="25" value="${e.scores?.[key] ?? 0}" aria-label="${name} ${e.scores?.[key] ?? 0}点 / 25点"></progress><p>${esc(e.advice?.[key] || '')}</p></article>`,
+      )
+      .join('')}</div></section></article>`;
 }
 // The press release text → the parts of a newspaper page. The text keeps simple marks that
 // people can edit by hand:
@@ -2864,6 +2887,7 @@ document.addEventListener('keydown', (event) => {
 // While the AI works: a spinner with what is being made, so nobody wonders if it started.
 const busyLabels = {
   summarize: 'アイデアの概要を作成しています…',
+  evaluate: 'アイデアを4つの切り口で評価しています…',
   pressRelease: '模擬プレスリリースを作成しています…',
   image: 'ペーパープロトタイプを生成しています…（1〜3分かかります）',
 };
@@ -3217,6 +3241,14 @@ async function runAI(task, extra = {}) {
     render();
     $(selector)?.scrollIntoView?.({ block: 'start' });
   };
+  if (task === 'evaluate') {
+    if (!(await applyResult())) return toast(`${origin.teamName}のアイデアを評価して保存しました`);
+    foldedSections.delete(foldKey('evaluation'));
+    render();
+    $('[data-fold="evaluation"]')?.scrollIntoView?.({ block: 'start' });
+    toast(`アイデアを評価しました（${team().discussion.assessment?.total ?? '-'}点 / 100点）`);
+    return;
+  }
   if (task === 'summarize' || task === 'pressRelease') {
     const label = task === 'summarize' ? 'アイデアの概要' : '模擬プレス';
     if (!(await applyResult()))

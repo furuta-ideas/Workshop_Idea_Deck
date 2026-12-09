@@ -1331,3 +1331,97 @@ test('HTTP: 録音中（音声ログが数秒ごとに保存される間）も�
   assert.equal(moved.body.id, ws.id);
   assert.equal((await f.req(`/api/workshops/${ws.id}?since=0`)).status, 401);
 });
+
+test('HTTP: ③アイデアの評価は4つの切り口を各25点で採点し、合計・良い点・アドバイスをデッキと一緒に保存する', async (t) => {
+  const { evaluationResult, evaluationLines, evaluationPrompt } = await import('../server/evaluation.js');
+  // The instruction names the four points of view, the 25 points each, and the materials.
+  for (const words of ['課題の切実さ', '価値の大きさ', '価値の伝わり易さ', '事業の大きさ', '各25点、合計100点', '企画内容', '選択したカード', '音声ログ'])
+    assert.ok(evaluationPrompt.includes(words), words);
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  let ws = (await f.req('/api/workshops', { name: '評価テスト' }, admin)).body;
+  const teamId = Object.keys(ws.teams)[0];
+  f.app.ai.config.providers = [
+    {
+      id: 'genspark-enterprise',
+      label: 'test-only',
+      endpoint: 'https://fixture.example.test',
+      keyEnv: 'TEST_GATEWAY_KEY',
+      approvalReference: 'test-only',
+      capabilities: ['evaluate'],
+    },
+  ];
+  process.env.TEST_GATEWAY_KEY = 'test-only';
+  t.after(() => delete process.env.TEST_GATEWAY_KEY);
+  let sent;
+  f.app.ai.transport = async (_url, request) => {
+    sent = JSON.parse(request.body);
+    return {
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          // Out of range and not whole numbers: brought to 0–25 integers.
+          scores: { urgency: 18.4, value: 31, clarity: -3, business: '12' },
+          summary: '課題は明確です。\n事業の広がりを示すと伸びます。',
+          good: ['夜間の見守りという場面が具体的です。', '', '住民が参加できる点が独自です。'],
+          advice: { urgency: '困っている人数を確かめましょう。', value: '今の手段との差を書き足しましょう。', clarity: '一言を短くしましょう。' },
+        }),
+    };
+  };
+  await f.req('/api/ai/settings', { provider: 'genspark-enterprise', model: '' }, admin);
+  // Nothing to evaluate yet.
+  assert.equal((await f.req(`/api/workshops/${ws.id}/ai`, { task: 'evaluate', teamId }, admin)).status, 400);
+  const saved = await f.req(
+    `/api/workshops/${ws.id}/action`,
+    {
+      action: 'discussion',
+      payload: { teamId, headline: '夜の街を見守る', who: '自治体', transcript: '夜間の人手が足りないと話した。\n〔画像:aaaaaaaa11112222〕' },
+      revision: ws.revision,
+      requestId: id(),
+    },
+    admin,
+  );
+  assert.equal(saved.status, 200);
+  const asked = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'evaluate', teamId }, admin);
+  assert.equal(asked.status, 200);
+  assert.equal(sent.task, 'evaluate');
+  assert.equal(sent.input.企画内容.headline, '夜の街を見守る');
+  assert.equal(sent.input.企画内容.transcript, undefined);
+  assert.equal(sent.input.音声ログ, '夜間の人手が足りないと話した。');
+  // Nothing changes until the result is applied.
+  assert.equal(f.app.store.get('workshops', ws.id).teams[teamId].discussion.assessment, undefined);
+  const applied = await f.req(`/api/workshops/${ws.id}/apply`, { proposal: asked.body.proposal }, admin);
+  assert.equal(applied.status, 200);
+  const e = applied.body.teams[teamId].discussion.assessment;
+  assert.deepEqual(e.scores, { urgency: 18, value: 25, clarity: 0, business: 12 });
+  assert.equal(e.total, 55);
+  assert.equal(e.summary, '課題は明確です。 事業の広がりを示すと伸びます。');
+  assert.deepEqual(e.good, ['夜間の見守りという場面が具体的です。', '住民が参加できる点が独自です。']);
+  assert.equal(e.advice.urgency, '困っている人数を確かめましょう。');
+  assert.equal(e.advice.business, '');
+  assert.ok(e.at > 0);
+  // An earlier evaluation is not sent as material for the next one.
+  await f.req(`/api/workshops/${ws.id}/ai`, { task: 'evaluate', teamId }, admin);
+  assert.equal(sent.input.企画内容.assessment, undefined);
+  // The evaluation belongs to its deck: a new deck starts without one, the saved deck keeps it.
+  ws = applied.body;
+  const cleared = await f.req(
+    `/api/workshops/${ws.id}/action`,
+    { action: 'clearIdea', payload: { teamId }, revision: ws.revision, requestId: id() },
+    admin,
+  );
+  assert.equal(cleared.body.teams[teamId].discussion.assessment, undefined);
+  assert.equal(cleared.body.teams[teamId].ideas[0].discussion.assessment.total, 55);
+  // An answer without scores is refused; the lines for the Notion record are in the asked order.
+  assert.throws(() => evaluationResult({ good: [] }), /評価/);
+  assert.deepEqual(evaluationLines(evaluationResult({ scores: { urgency: 20, value: 15, clarity: 10, business: 5 }, good: ['良い'], advice: { urgency: 'あ' } }, 1)), [
+    '総合評価：50点 / 100点',
+    '【良い点】',
+    '・良い',
+    '【点数を伸ばすためのアドバイス】',
+    '課題の切実さ（20 / 25点）：あ',
+    '価値の大きさ（15 / 25点）：',
+    '価値の伝わり易さ（10 / 25点）：',
+    '事業の大きさ（5 / 25点）：',
+  ]);
+});

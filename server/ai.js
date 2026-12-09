@@ -20,6 +20,7 @@ export const tasks = [
   'classify',
   'transcribe',
   'summarize',
+  'evaluate',
   'keywords',
   'pressRelease',
   'image',

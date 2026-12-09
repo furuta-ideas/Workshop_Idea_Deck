@@ -17,6 +17,7 @@ import { Join } from './join.js';
 import { ideaById, ideaImageKey, markIdeaDraft, saveIdea } from './ideas.js';
 import { pictureLine, pictureMark, talkImageKey, withoutPictures } from './record.js';
 import { chatImagePrompt, generationPolicy } from './generation-prompts.js';
+import { evaluationResult } from './evaluation.js';
 import {
   Fault,
   requireThat,
@@ -259,6 +260,7 @@ export function createApp(config = configuration(), overrides = {}) {
     graphic: 'グラレコ',
     chat: 'AIチャットの画像',
     summarize: 'たたき台',
+    evaluate: 'アイデアの評価',
     pressRelease: '模擬プレス',
   };
   // The QR code as an SVG picture, drawn from the code's own squares. (The library's PNG
@@ -1002,8 +1004,9 @@ export function createApp(config = configuration(), overrides = {}) {
         // release and the pictures. Its latest part is sent, sized to the task.
         const voice = (max) => [...withoutPictures(team.discussion.transcript)].slice(-max).join('');
         let overrides;
-        if (['summarize', 'pressRelease', 'image'].includes(body.task)) {
-          const { transcript, rounds, running, ...outline } = team.discussion;
+        if (['summarize', 'pressRelease', 'image', 'evaluate'].includes(body.task)) {
+          // An earlier evaluation is not material for the next one.
+          const { transcript, rounds, running, assessment, ...outline } = team.discussion;
           input = {
             theme: input.theme,
             選択したカード: team.deck
@@ -1013,9 +1016,16 @@ export function createApp(config = configuration(), overrides = {}) {
             音声ログ: voice(body.task === 'image' ? 3000 : body.task === 'pressRelease' ? 20000 : 40000),
             ...(body.task === 'summarize' ? { nodes: team.nodes } : {}),
             // v0.39: the outline and the deck lead; the discussion is the background.
-            ...(body.task === 'summarize' ? {} : { 作成方針: generationPolicy }),
+            ...(['summarize', 'evaluate'].includes(body.task) ? {} : { 作成方針: generationPolicy }),
           };
         }
+        if (body.task === 'evaluate')
+          requireThat(
+            team.deck.length ||
+              ['headline', 'who', 'what', 'how'].some((key) => team.discussion[key]?.trim()) ||
+              team.discussion.features?.some(Boolean),
+            '評価するアイデアがまだありません。デッキにカードを置くか、アイデアの概要を書いてください',
+          );
         // AIチャット: a picture of what was asked for in the chat.
         if (body.task === 'image' && body.kind === 'chat') {
           const wish = text(body.prompt, 2000);
@@ -1159,6 +1169,9 @@ export function createApp(config = configuration(), overrides = {}) {
             team.discussion.features = [0, 1, 2].map((i) =>
               [...String(r.features[i] ?? '').replace(/\s*\n\s*/g, ' ').trim()].slice(0, 200).join(''),
             );
+        } else if (p.task === 'evaluate') {
+          // ③ アイデアの評価: kept with the open deck (a new one replaces it).
+          team.discussion.assessment = evaluationResult(r);
         } else if (p.task === 'pressRelease') {
           team.discussion.pressRelease = [...String(r.text || '').trim()].slice(0, 3000).join('');
           requireThat(team.discussion.pressRelease, '原稿が返りませんでした', 502);
@@ -1196,7 +1209,7 @@ export function createApp(config = configuration(), overrides = {}) {
         // Discussion results reach the Notion history without pressing 「記録を保存」.
         else if (
           ws.notion &&
-          (['summarize', 'pressRelease', 'keywords'].includes(p.task) ||
+          (['summarize', 'pressRelease', 'keywords', 'evaluate'].includes(p.task) ||
             (p.task === 'transcribe' && p.destination !== 'map'))
         )
           // The voice log grows every minute; Notion gets it at most every 10 minutes.

@@ -12,6 +12,7 @@ import { validatePNG } from './png.js';
 import { preserveLocalContent } from './notion-outbox.js';
 import { patchDiscussion, hasDeckContent, ideaImageKey } from './ideas.js';
 import { recordParts, talkImageKey } from './record.js';
+import { evaluationLines } from './evaluation.js';
 
 export const historyHeading = 'ワークショップの履歴';
 // v0.21: the living record (see writeRecord).
@@ -577,7 +578,7 @@ export class NotionContent {
       out.push({
         key,
         title: `${name || 'デッキ＃' + n}：${discussion.headline || '（一言で言うと：未入力）'}`,
-        data: { cards, lines, evaluation: discussion.evaluation || '', press: discussion.pressRelease || '', imageKey },
+        data: { cards, lines, evaluation: discussion.evaluation || '', assessment: discussion.assessment || null, press: discussion.pressRelease || '', imageKey },
         fill: async (blockId) =>
           this.append(blockId, [
             toggle(
@@ -594,7 +595,18 @@ export class NotionContent {
                 ? lines.map(([label, value]) => block('paragraph', `${label}：${value}`))
                 : [block('paragraph', '（まだありません）')],
             ),
-            toggle('アイデアの評価', textBlocks(discussion.evaluation)),
+            // The AI's evaluation (score, good points, advice), then the notes typed by hand.
+            toggle(
+              'アイデアの評価',
+              discussion.assessment
+                ? [
+                    ...evaluationLines(discussion.assessment).map((line) => block('paragraph', line)),
+                    ...(discussion.evaluation?.trim()
+                      ? [block('paragraph', '【評価メモ】'), ...textBlocks(discussion.evaluation)]
+                      : []),
+                  ]
+                : textBlocks(discussion.evaluation),
+            ),
             toggle('模擬プレスリリース', textBlocks(discussion.pressRelease)),
             toggle('ペーパープロトタイプ', await this.imageBlock(base64(), imageKey)),
           ]),
