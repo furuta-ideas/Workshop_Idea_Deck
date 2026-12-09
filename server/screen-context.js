@@ -4,7 +4,7 @@ const stages = {
   ideation: '② マインドマップ（収束）',
   selection: '③ アイデアデッキ（深耕）',
   visualization: '③ アイデアデッキ（深耕）',
-  voting: '④ ペーパープロトの作成',
+  voting: '④ アイデア一覧（評価）',
 };
 // The record without its picture lines: its latest part.
 const tail = (v, max) => [...withoutPictures(v)].slice(-max).join('');

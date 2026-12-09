@@ -1414,7 +1414,7 @@ test('DOM: 新しいタブ名、Notion未同期の明示、再同期後の編集
     '①ワイガヤ（発散）',
     '②マインドマップ（収束）',
     '③アイデアデッキ（深耕）',
-    '④ペーパープロトの作成',
+    '④アイデア一覧（評価）',
   ]);
   assert.equal(f.doc.querySelector('.main .content-status'), null);
   click(f, '#settings');

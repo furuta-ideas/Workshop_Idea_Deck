@@ -113,7 +113,7 @@ export function chatGuide(phase, intent) {
     selection: '\n③（アイデアデッキ・深耕）では、票とカードの組み合わせから企画の種を見つける支援をします。',
     visualization:
       '\n③（アイデアデッキ・深耕）では、選んだカード（デッキ）とアイデアの概要・評価の入力欄を材料に、カードの組み合わせ方と企画の言語化を支援します。',
-    voting: '\n④（ペーパープロトの作成）では、各チーム案を公平に比較できる観点を示します。',
+    voting: '\n④（アイデア一覧・評価）では、各チーム案を公平に比較できる観点を示します。',
   };
   return common + (byPhase[phase] || '') + (byIntent[intent] || '');
 }

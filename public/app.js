@@ -71,7 +71,7 @@ const titles = [
   'ワイガヤ（発散）',
   'マインドマップ（収束）',
   'アイデアデッキ（深耕）',
-  'ペーパープロトの作成',
+  'アイデア一覧（評価）',
 ];
 const TAB = { talk: 0, map: 1, deck: 2, ideas: 3 };
 // The colour theme of each step (the style sheet numbers them from the mind map).
