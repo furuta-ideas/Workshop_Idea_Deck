@@ -343,7 +343,7 @@ test('DOM: 助言ボタンで会話を開き、キャラクターを選び、質
   click(f, '[data-tab="1"]');
   assert.equal(f.doc.querySelector('#chat-pane').hidden, false);
   assert.equal(f.doc.querySelector('#advice-question').value, '続きの質問');
-  assert.match(f.doc.querySelector('.chat-context').textContent, /マインドマップ（収束）/);
+  assert.match(f.doc.querySelector('.chat-context').textContent, /（収束）マインドマップ/);
   assert.doesNotMatch(f.doc.querySelector('#chat-log').textContent, /かっしー|リーフィー/);
   assert.match(f.doc.querySelector('#chat-log').textContent, /小さな体験会/);
   click(f, '#chat-close');
@@ -1403,10 +1403,10 @@ test('DOM: 新しいタブ名、Notion未同期の明示、再同期後の編集
   });
   const labels = [...f.doc.querySelectorAll('[data-tab]')].map((b) => b.textContent);
   assert.deepEqual(labels, [
-    '①ワイガヤ（発散）',
-    '②マインドマップ（収束）',
-    '③アイデアデッキ（深耕）',
-    '④アイデア一覧（評価）',
+    '①（発散）ワイガヤ',
+    '②（収束）マインドマップ',
+    '③（深耕）アイデアデッキ',
+    '④（評価）アイデア一覧',
   ]);
   assert.equal(f.doc.querySelector('.main .content-status'), null);
   click(f, '#settings');
@@ -2071,7 +2071,7 @@ test('DOM: Notionへは設定画面の「エクスポート」を押したとき
   assert.deepEqual(shape(), ['手で書き足した記録', 'グラレコ:9999aaa0', '']);
   // In the chat: a polite answer with the picture; a click enlarges it.
   const answer = f.doc.querySelector('.chat-assistant');
-  assert.match(answer.textContent, /グラレコを作成し、①「ワイガヤ（発散）」のディスカッションの記録の末尾に追加しました/);
+  assert.match(answer.textContent, /グラレコを作成し、①「（発散）ワイガヤ」のディスカッションの記録の末尾に追加しました/);
   assert.ok(answer.querySelector('.chat-picture img').getAttribute('src').includes('image=9999aaa0'));
   click(f, '.chat-picture');
   assert.ok(f.doc.querySelector('#modal-content img.image-large').getAttribute('src').includes('image=9999aaa0'));

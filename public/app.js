@@ -68,10 +68,10 @@ const joining = joinPath || !!joinId;
 // outline of the idea and its evaluation (the press release step of earlier versions is part
 // of it) / 3 ④ paper prototypes and voting.
 const titles = [
-  'ワイガヤ（発散）',
-  'マインドマップ（収束）',
-  'アイデアデッキ（深耕）',
-  'アイデア一覧（評価）',
+  '（発散）ワイガヤ',
+  '（収束）マインドマップ',
+  '（深耕）アイデアデッキ',
+  '（評価）アイデア一覧',
 ];
 const TAB = { talk: 0, map: 1, deck: 2, ideas: 3 };
 // The colour theme of each step (the style sheet numbers them from the mind map).
@@ -1435,7 +1435,7 @@ async function chatPicture(chat, kind, question) {
     }
     chat.messages.push({
       role: 'assistant',
-      text: `${name}を作成し、①「ワイガヤ（発散）」のディスカッションの記録の末尾に追加しました。画像をクリックすると拡大します。`,
+      text: `${name}を作成し、①「（発散）ワイガヤ」のディスカッションの記録の末尾に追加しました。画像をクリックすると拡大します。`,
       character: chat.character,
       picture: result.addedPicture
         ? { ...result.addedPicture, wsId: origin.wsId, teamId: origin.teamId }
