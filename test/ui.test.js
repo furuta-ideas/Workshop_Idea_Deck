@@ -572,7 +572,9 @@ test('DOM: ③は5枠のデッキの下に、②で票が入ったカードだ�
     ['絞込み済みカード', 'アイデアの概要', 'アイデアの評価'],
   );
   assert.ok(f.doc.querySelector('#discussion-form #headline'));
-  assert.ok(f.doc.querySelector('#discussion-form #evaluation'));
+  // アイデアの評価 has the AI's evaluation only (no field to type in).
+  assert.ok(f.doc.querySelector('#discussion-form [data-fold="evaluation"] [data-ai="evaluate"]'));
+  assert.equal(f.doc.querySelector('#evaluation'), null);
   const overview = f.doc.querySelector('[data-fold="overview"]');
   assert.deepEqual(
     [...overview.querySelectorAll('.fold-actions button')].map((b) => b.textContent.replace('✧ ', '')),
@@ -964,16 +966,6 @@ test('DOM: 4タブ・管理者設定・マップから付箋・デッキ・議�
   assert.equal(f.doc.querySelector('.press-paper h2').textContent, '直した見出し');
   assert.equal(f.doc.querySelector('.np-lead p').textContent, '本文を直しました。');
   assert.equal(f.doc.querySelector('.press-edit').open, false);
-  // アイデアの評価 is typed and saved the same way.
-  const evaluation = f.doc.querySelector('#evaluation');
-  evaluation.value = '高齢の方にも使いやすいか、現場で確かめたい';
-  evaluation.dispatchEvent(new f.window.Event('input', { bubbles: true }));
-  evaluation.dispatchEvent(new f.window.Event('change', { bubbles: true }));
-  await settle();
-  assert.equal(
-    f.calls.filter((c) => c.path.endsWith('/action')).at(-1).body.payload.evaluation,
-    '高齢の方にも使いやすいか、現場で確かめたい',
-  );
   // ④: compare the paper prototypes and vote. No timer, no number of votes left.
   click(f, '[data-tab="3"]');
   assert.match(f.doc.querySelector('#step-content').textContent, /チームのアイディア/);
@@ -2737,9 +2729,9 @@ test('DOM: ③の「自動評価」は100点満点の合計→良い点→4つ�
   // No inline styles (the page's security policy refuses them): the bars are <progress>.
   assert.equal(page.querySelector('[style]'), null);
   assert.match(f.doc.querySelector('#toast').textContent, /68点 \/ 100点/);
-  // The notes typed by hand stay below it.
-  assert.ok(section().querySelector('#evaluation'));
-  assert.match(section().querySelector('.evaluation-label').textContent, /評価メモ/);
+  // v0.40.2: no notes field under it.
+  assert.equal(section().querySelector('textarea'), null);
+  assert.doesNotMatch(section().textContent, /評価メモ/);
   assert.deepEqual(
     f.errors.map((e) => e.message),
     [],

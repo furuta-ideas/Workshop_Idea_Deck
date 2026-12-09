@@ -280,11 +280,17 @@ export class Genspark {
       502,
     );
     if (task === 'pressRelease') return { text: content.trim() };
+    const plain = content.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
     try {
-      return JSON.parse(content.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));
-    } catch {
-      throw new Fault(502, 'Gensparkの応答形式を確認してください');
-    }
+      return JSON.parse(plain);
+    } catch {}
+    // A model sometimes puts a sentence before or after the JSON it was asked for.
+    const from = plain.indexOf('{'),
+      to = plain.lastIndexOf('}');
+    try {
+      if (from >= 0 && to > from) return JSON.parse(plain.slice(from, to + 1));
+    } catch {}
+    throw new Fault(502, 'Gensparkの回答を読み取れませんでした。もう一度お試しください');
   }
   // The live image_generation schema from Genspark: which models this key may use.
   async imageSchema(key) {

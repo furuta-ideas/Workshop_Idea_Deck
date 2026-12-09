@@ -1961,7 +1961,7 @@ function cardDeckView() {
     'evaluation',
     'アイデアの評価',
     `<div class="row fold-actions"><button type="button" data-ai="evaluate" class="primary" title="アイデアの概要と選んだカードを中心に、4つの切り口（各25点・100点満点）で評価します"${disabled(canEdit)}>✧ 自動評価</button></div>`,
-    `${assessmentView(d.assessment)}<label class="evaluation-label" for="evaluation">評価メモ（自由に書き足せます）</label><textarea id="evaluation" data-draft="evaluation" class="evaluation" rows="3" maxlength="3000" placeholder="評価を受けて気づいたこと、次に確かめたいことなどを書き残せます"${disabled(canEdit)}>${esc(d.evaluation || '')}</textarea><p class="save-hint">入力した内容は自動で保存します。</p>`,
+    assessmentView(d.assessment),
     'evaluation-section',
   )}</form></div>`;
 }
@@ -2914,9 +2914,14 @@ function bindStep() {
       (b) =>
         (b.onclick = guarded(async () => {
           if (generationBusy) return;
+          // What this browser knows about the AI connection may be old (the app was updated,
+          // or Genspark was connected in another window): ask once more before giving up.
+          if (!aiAvailable(b.dataset.ai)) me = await api('/api/me');
           if (!aiAvailable(b.dataset.ai))
             throw Error(
-              'AI接続が未設定です。管理者が設定画面の「Gensparkに再接続」から接続してください。',
+              me.ai.approved.some((p) => p.id === me.ai.provider && p.ready)
+                ? 'この機能は、いまのAI接続では使えません。ページを再読み込みして、もう一度お試しください。'
+                : 'Gensparkに接続していません。管理者が設定画面の「Gensparkにブラウザーで接続」から接続してください。',
             );
           generationBusy = true;
           b.disabled = true;
