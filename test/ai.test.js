@@ -91,10 +91,11 @@ test('Genspark公式API: 秘密キー非公開・文章とImage2.5をGensparkだ
   const imageCall = JSON.parse(calls.find((c) => c.url.endsWith('/image_generation')).body);
   assert.equal(imageCall.model, 'gpt-image-2.5');
   assert.equal(imageCall.aspect_ratio, '16:9');
-  // v0.24: pictures are made with GPT Image 2.5 (2K, the premium tier), as the prompts ask.
-  assert.equal(imageCall.image_size, '2k');
-  assert.equal(imageCall.tier, 'flare');
+  // Standard quality (1K, no flare tier) is the fast/low-credit default while keeping GPT Image 2.5.
+  assert.equal(imageCall.image_size, '1k');
+  assert.equal(imageCall.tier, undefined);
   assert.match(imageCall.query, /カスタマイズした企画シート/);
+  assert.match(imageCall.query, /一言で言うと：地域をつなぐ/);
   assert.ok(calls.every((c) => new URL(c.url).hostname === 'www.genspark.ai'));
   assert.doesNotMatch(
     JSON.stringify(store.db.prepare('SELECT body FROM audit').all()),
@@ -334,15 +335,17 @@ function imageFixture(t, { models = ['gpt-image-2', 'gpt-image-2.5', 'gpt-image-
   return { store, ai, calls, pass };
 }
 
-test('Genspark画像: WAF通行証を付け、設定した画像モデル（2.6）で生成し、転送先の画像も取得する', async (t) => {
+test('Genspark画像: WAF通行証を付け、設定した画像モデル（2.6）と高精細設定で生成し、転送先の画像も取得する', async (t) => {
   const f = imageFixture(t);
   await f.ai.connect('gsk-fixture-secret-only');
-  f.ai.save({ provider: 'genspark-gsk', model: '', imageModel: 'gpt-image-2.6' });
+  f.ai.save({ provider: 'genspark-gsk', model: '', imageModel: 'gpt-image-2.6', imageQuality: 'high' });
   assert.equal(f.ai.settings().imageModel, 'gpt-image-2.6');
+  assert.equal(f.ai.settings().imageQuality, 'high');
   const image = await f.ai.run('image', { discussion: {} }, 'user@example.test');
   assert.equal(image.pngBase64, testPNG());
   const call = f.calls.find((c) => c.url.endsWith('/image_generation'));
   assert.equal(JSON.parse(call.body).model, 'gpt-image-2.6');
+  assert.equal(JSON.parse(call.body).image_size, '2k');
   assert.equal(JSON.parse(call.body).tier, 'flare');
   assert.equal(call.headers['X-Genspark-Token-Pass'], f.pass);
   assert.deepEqual((await f.ai.imageModels()).usable, true);
@@ -485,4 +488,152 @@ test('AI設定: 移行後に管理者が選んだモデルは次の読込みで�
   ai.save({ provider: 'genspark-gsk', model: 'chosen-model', imageModel: 'gpt-image-2.5' });
   assert.equal(ai.settings().imageModel, 'gpt-image-2.5');
   assert.equal(ai.settings().model, 'chosen-model');
+});
+
+test('高速化とクレジット削減: 指示文をuser側へ二重送信せず、チャット・概要抽出に軽量モデルとSSEを使う', async (t) => {
+  const { createJsonFieldStreamer, formatImagePayload, pickFastModel } = await import('../server/genspark.js');
+  assert.equal(
+    pickFastModel({
+      'gemini-2.5-flash-thinking': { cost: { input: 0, output: 0 } },
+      'gemini-2.5-flash-lite': { cost: { input: 0, output: 0 } },
+    }),
+    'gemini-2.5-flash-lite',
+  );
+  let streamed = '';
+  const feed = createJsonFieldStreamer('bubble_text', (d) => (streamed += d));
+  feed('{"bubble_text":"こんにちは\\n');
+  feed('世界\\"テスト\\""');
+  feed(',"options":[]}');
+  assert.equal(streamed, 'こんにちは\n世界"テスト"');
+
+  const brief = formatImagePayload({
+    theme: '地域の防災',
+    選択したカード: ['避難所の見える化'],
+    企画内容: { headline: 'すぐ分かる避難所', who: '住民', points: '長い論点', pressRelease: '長い原稿' },
+    音声ログ: '会話ログ',
+  });
+  assert.match(brief, /テーマ：地域の防災/);
+  assert.match(brief, /一言で言うと：すぐ分かる避難所/);
+  assert.doesNotMatch(brief, /長い原稿/);
+
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const calls = [];
+  const encoder = new TextEncoder();
+  const ai = new AI(store, { providers: [] }, async (url, init = {}) => {
+    const u = String(url);
+    calls.push({ url: u, ...init });
+    if (u.endsWith('/me')) return new Response(JSON.stringify({ data: { credit_balance: 500 } }));
+    if (u.endsWith('/opencode-config'))
+      return new Response(
+        JSON.stringify({
+          provider: {
+            'genspark-llm-proxy': {
+              options: { baseURL: 'https://www.genspark.ai/api/llm_proxy/v1' },
+              models: {
+                'heavy-pro': { cost: { input: 5, output: 15 } },
+                'gemini-2.5-flash-lite': { cost: { input: 0, output: 0 } },
+              },
+            },
+          },
+          model: 'genspark-llm-proxy/heavy-pro',
+        }),
+      );
+    if (u.endsWith('/chat/completions')) {
+      const body = JSON.parse(init.body);
+      if (body.stream) {
+        const chunks = [
+          'data: {"choices":[{"delta":{"content":"{\\"bubble_text\\":\\"結論から"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"お伝えします。\\"}"}}]}\n\n',
+          'data: [DONE]\n\n',
+        ];
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const c of chunks) controller.enqueue(encoder.encode(c));
+              controller.close();
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"headline":"概要"}' } }] }),
+      );
+    }
+    throw Error('Unexpected ' + u);
+  });
+  await ai.connect('gsk-fixture-secret-only');
+  const deltas = [];
+  const chatRes = await ai.run(
+    'questions',
+    {
+      mode: 'facilitation',
+      systemInstructions: '重複させないシステム指示',
+      responseSchema: { type: 'object', properties: { bubble_text: { type: 'string' } } },
+      question: '要点は？',
+    },
+    'user@example.test',
+    undefined,
+    (d) => deltas.push(d),
+  );
+  assert.equal(chatRes.bubble_text, '結論からお伝えします。');
+  assert.equal(deltas.join(''), '結論からお伝えします。');
+  const chatReq = JSON.parse(calls.find((c) => c.url.endsWith('/chat/completions')).body);
+  assert.equal(chatReq.model, 'gemini-2.5-flash-lite');
+  assert.match(chatReq.messages[0].content, /重複させないシステム指示/);
+  assert.doesNotMatch(chatReq.messages[1].content, /重複させないシステム指示|responseSchema/);
+  // Chat does not block on post-flight /me (only 1 /me from connect()).
+  assert.equal(calls.filter((c) => c.url.endsWith('/me')).length, 1);
+
+  const sumRes = await ai.run('summarize', { theme: '防災' }, 'user@example.test');
+  assert.equal(sumRes.headline, '概要');
+  const sumReq = JSON.parse(calls.filter((c) => c.url.endsWith('/chat/completions')).at(-1).body);
+  assert.equal(sumReq.model, 'gemini-2.5-flash-lite');
+  const catalog = await ai.textModels();
+  assert.equal(catalog.autoFastModel, 'gemini-2.5-flash-lite');
+  assert.equal(catalog.models.length, 2);
+});
+
+test('Gensparkアカウント切替: /meから接続メールを取得し、再接続で残高とピーク値を新アカウントへ更新する', async (t) => {
+  const { accountEmail } = await import('../server/ai.js');
+  assert.equal(accountEmail({ data: { user: { email: 'first@example.test' } } }), 'first@example.test');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  let current = { email: 'old@example.test', balance: 5000 };
+  const ai = new AI(store, { providers: [] }, async (url) => {
+    const u = String(url);
+    if (u.endsWith('/me'))
+      return new Response(
+        JSON.stringify({ status: 'ok', data: { email: current.email, credit_balance: current.balance } }),
+      );
+    if (u.endsWith('device_code'))
+      return new Response(
+        JSON.stringify({
+          device_code: 'dc-switch',
+          auth_url: 'https://www.genspark.ai/auth?code=switch',
+          poll_interval: 2,
+          expires_in: 300,
+        }),
+      );
+    if (u.includes('/token?'))
+      return new Response(JSON.stringify({ status: 'approved', api_key: 'gsk_new_account_key_only' }));
+    throw Error('Unexpected ' + u);
+  });
+  await ai.connect('gsk-old-account-key-only');
+  assert.equal(ai.creditStatus().accountEmail, 'old@example.test');
+  assert.equal(ai.creditStatus().total, 5000);
+
+  current = { email: 'new@example.test', balance: 800 };
+  const login = await ai.beginLogin('admin@example.test');
+  const c = store.get('challenges', login.requestId);
+  c.nextPoll = 0;
+  store.put('challenges', login.requestId, c);
+  const done = await ai.finishLogin(login.requestId, 'admin@example.test');
+  assert.equal(done.status, 'connected');
+  assert.equal(done.credit.accountEmail, 'new@example.test');
+  assert.equal(done.credit.balance, 800);
+  // Peak from old account (5000) was cleared on account switch.
+  assert.equal(done.credit.total, 800);
+  assert.doesNotMatch(JSON.stringify(done), /gsk_new_account_key_only/);
 });

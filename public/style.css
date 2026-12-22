@@ -3133,6 +3133,7 @@ dialog .close {
 .chat-thinking {
   color: #497b59;
   padding: 10px;
+  white-space: pre-wrap;
 }
 #advice-chat-form {
   margin-top: 12px;
@@ -3700,6 +3701,21 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
 }
 .press-panel {
   padding: 22px 28px;
+}
+.press-stream {
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.95rem;
+  line-height: 1.7;
+  background: #fbf8ef;
+  border: 1px solid #d9d1bc;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 0 0 14px;
+}
+.credit-usage-summary {
+  margin-top: 8px;
+  line-height: 1.6;
 }
 .press-paper {
   color: #1d1d1b;

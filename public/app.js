@@ -154,6 +154,62 @@ async function api(path, body) {
   }
   return data;
 }
+async function apiStream(path, body, onDelta) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': me?.csrf || '',
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  const contentType = response.headers?.get?.('content-type') || '';
+  if (contentType.includes('text/event-stream') && response.body?.getReader) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '',
+      finalData = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (value) buf += decoder.decode(value, { stream: !done });
+      const blocks = buf.split('\n\n');
+      buf = done ? '' : blocks.pop() || '';
+      for (const block of blocks) {
+        let event = 'message',
+          dataText = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataText += line.slice(5).trim();
+        }
+        if (!dataText) continue;
+        const parsed = JSON.parse(dataText);
+        if (event === 'delta' && typeof parsed.delta === 'string') onDelta?.(parsed.delta);
+        else if (event === 'done') finalData = parsed;
+        else if (event === 'error') throw Error(parsed.error || '処理に失敗しました');
+      }
+      if (done) break;
+    }
+    if (!finalData) throw Error('AIから完了応答が届きませんでした');
+    return finalData;
+  }
+  const data = await response.json().catch(() => null);
+  if (!data)
+    throw Object.assign(
+      Error(`サーバーが混み合っているか、利用上限に達しています（${response.status}）。少し待ってください`),
+      { status: response.status },
+    );
+  if (!response.ok) {
+    if (response.status === 401 && me) {
+      me = null;
+      login();
+    }
+    const error = Error(data.error || '処理に失敗しました');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
 const guarded = (fn) => async (e) => {
   try {
     await fn(e);
@@ -1346,17 +1402,31 @@ function renderAdviceChat(chat, focus = true) {
     chat.error = '';
     renderAdviceChat(chat, false);
     try {
-      const result = await api(`/api/workshops/${chat.context.wsId}/advice`, {
-        teamId: chat.context.teamId,
-        phase: chat.context.phase,
-        event: 'help_requested',
-        question,
-        ...(intent ? { intent } : {}),
-        character: chat.character,
-        conversation,
-        screen: chat.screen,
-        ui: {},
-      });
+      let streamedText = '';
+      const result = await apiStream(
+        `/api/workshops/${chat.context.wsId}/advice`,
+        {
+          teamId: chat.context.teamId,
+          phase: chat.context.phase,
+          event: 'help_requested',
+          question,
+          ...(intent ? { intent } : {}),
+          character: chat.character,
+          conversation,
+          screen: chat.screen,
+          stream: true,
+          ui: {},
+        },
+        (delta) => {
+          streamedText += delta;
+          const box = $('.chat-thinking', chatPane);
+          if (box) {
+            box.textContent = streamedText;
+            const log = $('#chat-log');
+            if (log) log.scrollTop = log.scrollHeight;
+          }
+        },
+      );
       if (!result.should_speak || result.source !== 'ai')
         throw Error('Gensparkから回答が届きませんでした。接続状態を確認して再送してください。');
       chat.messages.push({
@@ -1412,17 +1482,25 @@ async function chatPicture(chat, kind, question) {
       task: 'image',
       teamId: origin.teamId,
       kind,
+      apply: true,
       ...(kind === 'chat' ? { prompt: question } : {}),
     });
-    let converted = {};
-    if (typeof p.result.pngBase64 !== 'string') {
-      if (typeof p.result.imageBase64 !== 'string' || !['image/jpeg', 'image/webp'].includes(p.result.mime))
-        throw Error('画像が返りませんでした。もう一度お試しください。');
-      const img = new Image();
-      img.src = `data:${p.result.mime};base64,${p.result.imageBase64}`;
-      converted = { pngBase64: await pngFromImage(img) };
+    let result, addedPicture;
+    if (p.applied && p.workshop) {
+      result = p.workshop;
+      addedPicture = p.addedPicture;
+    } else {
+      let converted = {};
+      if (typeof p.result.pngBase64 !== 'string') {
+        if (typeof p.result.imageBase64 !== 'string' || !['image/jpeg', 'image/webp'].includes(p.result.mime))
+          throw Error('画像が返りませんでした。もう一度お試しください。');
+        const img = new Image();
+        img.src = `data:${p.result.mime};base64,${p.result.imageBase64}`;
+        converted = { pngBase64: await pngFromImage(img) };
+      }
+      result = await api(`/api/workshops/${origin.wsId}/apply`, { proposal: p.proposal, ...converted });
+      addedPicture = result.addedPicture;
     }
-    const result = await api(`/api/workshops/${origin.wsId}/apply`, { proposal: p.proposal, ...converted });
     if (ws?.id === origin.wsId) {
       // Text being typed stays; the banner offers the newer record.
       if (editing || inlineEdit) {
@@ -1437,8 +1515,8 @@ async function chatPicture(chat, kind, question) {
       role: 'assistant',
       text: `${name}を作成し、①「（発散）ワイガヤ」のディスカッションの記録の末尾に追加しました。画像をクリックすると拡大します。`,
       character: chat.character,
-      picture: result.addedPicture
-        ? { ...result.addedPicture, wsId: origin.wsId, teamId: origin.teamId }
+      picture: addedPicture
+        ? { ...addedPicture, wsId: origin.wsId, teamId: origin.teamId }
         : null,
     });
     chat.messages = chat.messages.slice(-30);
@@ -3177,10 +3255,13 @@ async function runAI(task, extra = {}) {
   // A result is saved to the team that asked for it, wherever the person is by then: it
   // takes minutes and costs credits, so it must not be thrown away.
   const applyResult = async (converted = {}) => {
-    const result = await api(`/api/workshops/${origin.workshop}/apply`, {
-      proposal: p.proposal,
-      ...converted,
-    });
+    const result =
+      p.applied && p.workshop && !converted.pngBase64
+        ? p.workshop
+        : await api(`/api/workshops/${origin.workshop}/apply`, {
+            proposal: p.proposal,
+            ...converted,
+          });
     if (stayed()) {
       ws = result;
       clearDraft();
@@ -3195,7 +3276,34 @@ async function runAI(task, extra = {}) {
   if (editing && !(task === 'transcribe' && extra.destination === 'map'))
     throw Error('AI処理の前に、入力した内容を保存してください。');
   toast('承認済みの接続先で処理しています…');
-  const p = await api(`/api/workshops/${ws.id}/ai`, { task, teamId, ...extra });
+  const canApplyDirectly = ['summarize', 'evaluate', 'pressRelease', 'image'].includes(task);
+  const requestBody = {
+    task,
+    teamId,
+    ...extra,
+    ...(canApplyDirectly ? { apply: true } : {}),
+    ...(task === 'pressRelease' ? { stream: true } : {}),
+  };
+  let streamedPress = '';
+  const p =
+    task === 'pressRelease'
+      ? await apiStream(`/api/workshops/${ws.id}/ai`, requestBody, (delta) => {
+          streamedPress += delta;
+          if (!stayed()) return;
+          const panel = $('#press-panel');
+          if (!panel) return;
+          foldedSections.delete(foldKey('overview'));
+          let live = $('#press-stream-preview', panel);
+          if (!live) {
+            panel.insertAdjacentHTML(
+              'afterbegin',
+              '<pre id="press-stream-preview" class="press-stream"></pre>',
+            );
+            live = $('#press-stream-preview', panel);
+          }
+          if (live) live.textContent = streamedPress;
+        })
+      : await api(`/api/workshops/${ws.id}/ai`, requestBody);
   if (['transcribe', 'questions'].includes(task) && !stayed())
     throw Error(
       '処理中に画面が切り替わりました。元のチームの画面で結果を確認してください。録音は保持しています。',
@@ -3269,11 +3377,13 @@ async function runAI(task, extra = {}) {
   }
   const imageData =
     task === 'image'
-      ? typeof p.result.pngBase64 === 'string'
-        ? `data:image/png;base64,${p.result.pngBase64}`
-        : typeof p.result.imageBase64 === 'string' && ['image/jpeg', 'image/webp'].includes(p.result.mime)
-          ? `data:${p.result.mime};base64,${p.result.imageBase64}`
-          : null
+      ? p.applied && p.workshop
+        ? 'applied'
+        : typeof p.result?.pngBase64 === 'string'
+          ? `data:image/png;base64,${p.result.pngBase64}`
+          : typeof p.result?.imageBase64 === 'string' && ['image/jpeg', 'image/webp'].includes(p.result.mime)
+            ? `data:${p.result.mime};base64,${p.result.imageBase64}`
+            : null
       : null;
   // A picture is applied at once (a review dialog closed by mistake used to lose a picture
   // that had already cost credits). Only if that fails does the review dialog below appear,
@@ -3281,7 +3391,7 @@ async function runAI(task, extra = {}) {
   if (task === 'image' && imageData) {
     try {
       let converted = {};
-      if (typeof p.result.pngBase64 !== 'string') {
+      if (imageData !== 'applied' && typeof p.result?.pngBase64 !== 'string') {
         const img = new Image();
         img.src = imageData;
         converted = { pngBase64: await pngFromImage(img) };
@@ -3984,11 +4094,15 @@ const saveBar = (position) =>
       ? `<span class="connection" id="settings-export-status">${me.notion?.enabled ? exportStatus() : '● Notion未接続'}</span><button type="button" id="export-notion" class="save-log export-notion" title="${me.notion?.enabled ? 'いまの内容（記録・設定・アクセス者一覧）をNotionの「ワークショップの記録」に書き出します（押したときだけ書き出します）' : 'Notionに接続すると書き出せます'}"${disabled(writable() && me.notion?.enabled)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v6h14v-6"/></svg><span>エクスポート</span></button>`
       : ''
   }<button id="save-settings-${position}" form="settings-form" class="primary">保存</button></div>`;
-// Shown only when AI cannot be used: no connection yet, or Genspark refused the key.
+// Shown to connect, reconnect on error, or switch to another Genspark account.
 function aiReconnect() {
   const ready = me.ai.approved.some((p) => p.id === me.ai.provider && p.ready),
     refused = /（401）/.test(me.ai.lastError?.message || '');
-  if (ready && !refused) return '';
+  if (ready && !refused) {
+    if (me.ai.provider !== 'genspark-gsk') return '';
+    const email = me.credit?.accountEmail;
+    return `<section class="genspark-browser-login genspark-connected"><h3>Gensparkアカウント接続</h3><p class="muted" id="genspark-account-line">現在の接続アカウント：<strong>${esc(email || '接続済み（メール未取得）')}</strong></p><p class="muted">切り替える場合は、ブラウザーで切り替え先の Genspark アカウントにログインした状態で下のボタンを押してください。</p><button type="button" id="genspark-browser-login">別のGensparkアカウントで接続し直す</button><div id="genspark-login-status" role="status"></div></section>`;
+  }
   return `<section class="genspark-browser-login"><h3>Gensparkに再接続</h3><p class="warning">${refused ? 'Gensparkの接続が無効になっています。' : 'Gensparkに接続していないため、AI機能を使えません。'}</p><button type="button" id="genspark-browser-login" class="primary">Gensparkにブラウザーで接続</button><div id="genspark-login-status" role="status"></div></section>`;
 }
 async function settings() {
@@ -4029,12 +4143,66 @@ async function settings() {
           .join('') || '<p class="muted">まだいません</p>'
       }</div></section>`
     : '';
+  const usageLabels = {
+    questions: 'AIチャット',
+    summarize: '自動生成',
+    pressRelease: '模擬プレス',
+    evaluate: '自動評価',
+    image: '画像生成',
+    transcribe: '音声文字起こし',
+  };
+  const usageRows = Object.entries(me.credit?.usage || {})
+    .filter(([, u]) => u?.count > 0)
+    .map(([task, u]) => {
+      const avg = Math.round((u.total / u.count) * 10) / 10;
+      return `<span>${esc(usageLabels[task] || task)}：平均 ${avg} / 直近 ${u.last} クレジット（${u.count}回）</span>`;
+    })
+    .join(' · ');
+  const aiModelsSection = `<section id="ai-model-settings"><h3>AIモデル・速度・クレジット設定</h3>
+    <div class="grid">
+      <div><label for="ai-chat-model">AIチャット・自動生成のモデル</label><select id="ai-chat-model"><option value="">自動（最速・軽量モデルを優先）</option>${me.ai.chatModel ? `<option value="${esc(me.ai.chatModel)}" selected>${esc(me.ai.chatModel)}</option>` : ''}</select></div>
+      <div><label for="ai-text-model">模擬プレス・自動評価のモデル</label><select id="ai-text-model"><option value="">自動（無料・低コストモデルを優先）</option>${me.ai.model ? `<option value="${esc(me.ai.model)}" selected>${esc(me.ai.model)}</option>` : ''}</select></div>
+      <div><label for="ai-image-quality">画像生成の画質（モデル：${esc(me.ai.imageModel || 'gpt-image-2.5')}）</label><select id="ai-image-quality">${option('standard', '標準（1K・高速・クレジット節約）', me.ai.imageQuality || 'standard')}${option('high', '高精細（2K・flare・時間長め）', me.ai.imageQuality || 'standard')}</select></div>
+    </div>
+    ${usageRows ? `<p class="muted credit-usage-summary">${usageRows}</p>` : '<p class="muted">チャットや概要生成は軽量モデル、画像生成は GPT Image 2.5 を維持したまま画質（標準1K / 高精細2K）を選べます。</p>'}
+  </section>`;
   const prompts = `<section id="prompt-settings"><h3>AIへの指示（プロンプト）</h3>${prompt('facilitator-prompt', 'AIファシリテータ用プロンプト', document_.prompt, 100000)}${prompt('ai-press-prompt', '模擬プレスリリース用プロンプト', me.ai.pressReleasePrompt || '', 6000)}${prompt('ai-prompt', 'ペーパープロト用プロンプト', me.ai.imagePrompt || '', 6000)}${prompt('ai-graphic-prompt', '会議グラレコ用プロンプト', me.ai.graphicPrompt || '', 6000)}</section>`;
   openDialog(
-    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${saveBar('top')}<form id="settings-form" novalidate>${basics}${prompts}</form>${aiReconnect()}${access}<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}${saveBar('bottom')}</div>`,
+    `<div class="settings"><div class="eyebrow">FACILITATOR SETTINGS</div><h2>ワークショップの設定</h2>${saveBar('top')}<form id="settings-form" novalidate>${basics}${aiModelsSection}${prompts}</form>${aiReconnect()}${access}<section><h3>Notion連携</h3>${contentStatus()}<p class="muted">${connection.enabled ? '長期API接続を設定済み。' : '長期APIトークンとWS一覧のデータソースIDは、サーバー環境変数で設定してください。'} ${connection.at ? '最終同期 ' + new Date(connection.at).toLocaleString('ja-JP') : ''}</p>${connection.error ? `<div class="warning">${esc(connection.error)}</div>` : ''}<div class="row section-actions"><button id="notion-sync"${disabled(connection.enabled)}>今すぐ同期</button>${ws && !ws.notion ? `<button id="notion-publish"${disabled(connection.enabled && !ws.createAttempt)}>このWSをNotionへ接続</button>` : ''}</div>${ws?.createAttempt && !ws.notion ? '<p class="error">ページ作成結果が不明です。docs/NOTION.mdの照合手順を確認してください。</p>' : ''}${ws?.notion?.conflict ? `<div class="conflict"><strong>更新の競合</strong><pre class="proposal">${esc(JSON.stringify(ws.notion.conflict.remote, null, 2))}</pre><div class="row"><button data-resolve="notion">Notion側を採用</button><button data-resolve="app">アプリ側を採用</button></div></div>` : ''}</section>${ws ? `<section><h3>成果物の保存</h3><p class="muted">WSの状態を「完了（変更不可）」にすると、管理者がPNG・Markdownを保存できます。</p>${ws.status === '完了（変更不可）' ? teams.map((t) => `<div class="export-links"><strong class="muted">${esc(t.name)}</strong><a href="/api/workshops/${ws.id}/export?team=${t.id}&format=md">文章 Markdown ↓</a>${t.image ? `<a href="/api/workshops/${ws.id}/export?team=${t.id}&format=png">画像 PNG ↓</a>` : ''}</div>`).join('') : ''}<button id="notion-results"${disabled(ws.status === '完了（変更不可）' && !!ws.notion && connection.enabled)}>NotionのWS配下へ成果を保存</button></section>` : ''}${saveBar('bottom')}</div>`,
   );
   bindContentStatus();
   bindSettingsSave(facilitator, document_);
+  if (me.ai.provider === 'genspark-gsk' && me.ai.approved.some((p) => p.id === 'genspark-gsk' && p.ready)) {
+    void api('/api/ai/models')
+      .then((catalog) => {
+        if (!modal.open || !Array.isArray(catalog?.models)) return;
+        const fill = (sel, current, autoLabel) => {
+          if (!sel) return;
+          const opts = [`<option value="">${esc(autoLabel)}</option>`];
+          const seen = new Set(['']);
+          for (const m of catalog.models) {
+            seen.add(m.id);
+            const tag = m.free ? '（無料）' : m.cost !== null ? `（コスト ${m.cost}）` : '';
+            opts.push(`<option value="${esc(m.id)}">${esc(m.id)}${tag}</option>`);
+          }
+          if (current && !seen.has(current))
+            opts.push(`<option value="${esc(current)}">${esc(current)}</option>`);
+          sel.innerHTML = opts.join('');
+          sel.value = current;
+        };
+        fill(
+          $('#ai-chat-model'),
+          me.ai.chatModel || '',
+          `自動（最速・軽量: ${catalog.autoFastModel || catalog.autoTextModel || '既定'}）`,
+        );
+        fill(
+          $('#ai-text-model'),
+          me.ai.model || '',
+          `自動（低コスト優先: ${catalog.autoTextModel || '既定'}）`,
+        );
+      })
+      .catch(() => {});
+  }
   if (ws) {
     $('#delete-workshop').onclick = guarded(async () => {
       if (!confirm('このWSを削除し、参加者の閲覧を停止しますか？管理者の記録は残ります。')) return;
@@ -4156,10 +4324,21 @@ function bindSettingsSave(facilitator, document_) {
         Object.assign(facilitator, saved);
         me.facilitator = saved;
       }
-      if (changed('ai-press-prompt', 'ai-prompt', 'ai-graphic-prompt'))
+      if (
+        changed(
+          'ai-chat-model',
+          'ai-text-model',
+          'ai-image-quality',
+          'ai-press-prompt',
+          'ai-prompt',
+          'ai-graphic-prompt',
+        )
+      )
         me.ai = await api('/api/ai/settings', {
           provider: me.ai.provider,
-          model: me.ai.model,
+          model: $('#ai-text-model') ? $('#ai-text-model').value : me.ai.model,
+          chatModel: $('#ai-chat-model') ? $('#ai-chat-model').value : me.ai.chatModel,
+          imageQuality: $('#ai-image-quality') ? $('#ai-image-quality').value : me.ai.imageQuality,
           imagePrompt: $('#ai-prompt').value,
           graphicPrompt: $('#ai-graphic-prompt').value,
           pressReleasePrompt: $('#ai-press-prompt').value,
@@ -4194,7 +4373,15 @@ function bindGensparkLogin() {
           const result = await api('/api/ai/login/poll', { requestId: login.requestId });
           if (result.status === 'connected') {
             me.ai = result.ai;
-            status.textContent = 'Genspark 接続済み。AIアドバイス・録音・画像生成を使用できます。';
+            if (result.credit) me.credit = result.credit;
+            const creditEl = $('#credit-info');
+            if (creditEl) creditEl.outerHTML = creditLabel();
+            const acctEl = $('#genspark-account-line');
+            if (acctEl)
+              acctEl.innerHTML = `現在の接続アカウント：<strong>${esc(me.credit?.accountEmail || '接続済み')}</strong>`;
+            status.textContent = me.credit?.accountEmail
+              ? `Genspark（${me.credit.accountEmail}）に接続しました。AIアドバイス・録音・画像生成を使用できます。`
+              : 'Genspark 接続済み。AIアドバイス・録音・画像生成を使用できます。';
             button.disabled = false;
             return;
           }

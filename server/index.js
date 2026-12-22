@@ -139,6 +139,7 @@ export function createApp(config = configuration(), overrides = {}) {
       { key: 'ai:model', label: 'AIモデル（空欄＝Genspark既定）', value: s.model },
       { key: 'ai:chatModel', label: 'AIチャットのモデル（空欄＝軽いモデルを自動選択）', value: s.chatModel || '' },
       { key: 'ai:imageModel', label: '画像モデル（ペーパープロト・グラレコ）', value: s.imageModel },
+      { key: 'ai:imageQuality', label: '画像画質（standard=1K・高速 / high=2K・flare）', value: s.imageQuality || 'standard' },
       {
         key: 'ai:facilitator',
         label: 'AIファシリテータの動作（md）',
@@ -156,6 +157,8 @@ export function createApp(config = configuration(), overrides = {}) {
         : {}),
       ...(value('ai:imagePrompt') !== undefined ? { imagePrompt: value('ai:imagePrompt') } : {}),
       ...(value('ai:model') !== undefined ? { model: value('ai:model') } : {}),
+      ...(value('ai:chatModel') !== undefined ? { chatModel: value('ai:chatModel') } : {}),
+      ...(value('ai:imageQuality') !== undefined ? { imageQuality: value('ai:imageQuality') } : {}),
     };
     try {
       if (JSON.stringify(next) !== JSON.stringify(current)) ai.save(next);
@@ -307,6 +310,32 @@ export function createApp(config = configuration(), overrides = {}) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(value));
   };
+  const createSSE = (res) => {
+    let active = false;
+    const send = (event, data) => {
+      if (!active) {
+        active = true;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+      }
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    return {
+      active: () => active,
+      delta: (chunk) => chunk && send('delta', { delta: chunk }),
+      done: (payload) => {
+        send('done', payload);
+        res.end();
+      },
+      error: (message) => {
+        send('error', { error: message });
+        res.end();
+      },
+    };
+  };
   const read = async (req) => {
     let n = 0,
       parts = [];
@@ -339,6 +368,7 @@ export function createApp(config = configuration(), overrides = {}) {
       "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     );
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+    let sse = null;
     try {
       const url = new URL(req.url, config.origin),
         path = url.pathname;
@@ -461,6 +491,14 @@ export function createApp(config = configuration(), overrides = {}) {
         403,
       );
       if (path === '/api/me') {
+        let credit;
+        if (user.admin && ai.gskKey()) {
+          const forceRefresh = url.searchParams.get('refresh') === '1';
+          if (forceRefresh || (!ai.creditStatus().accountEmail && ai.credit.at === 0))
+            await ai.refreshCredit(forceRefresh);
+          else void ai.refreshCredit();
+          credit = ai.creditStatus();
+        }
         json(res, {
           email: user.email,
           admin: user.admin,
@@ -479,7 +517,7 @@ export function createApp(config = configuration(), overrides = {}) {
           facilitator: facilitator.settings(),
           notion: user.admin ? notion.status() : notion.connectionState(),
           // Admins see the remaining Genspark credits; refreshed at most every 5 minutes.
-          credit: user.admin && ai.gskKey() ? (void ai.refreshCredit(), ai.creditStatus()) : undefined,
+          credit,
         });
         return;
       }
@@ -529,6 +567,11 @@ export function createApp(config = configuration(), overrides = {}) {
       if (path === '/api/ai/image-models' && req.method === 'GET') {
         requireThat(user.admin, '管理者のみ操作できます', 403);
         json(res, await ai.imageModels());
+        return;
+      }
+      if (path === '/api/ai/models' && req.method === 'GET') {
+        requireThat(user.admin, '管理者のみ操作できます', 403);
+        json(res, await ai.textModels());
         return;
       }
       if (path === '/api/ai/connect' && req.method === 'POST') {
@@ -637,7 +680,16 @@ export function createApp(config = configuration(), overrides = {}) {
       }
       if (route === 'advice' && req.method === 'POST') {
         rateLimit(store, `facilitation:${user.email}`, 40, 600000, { memory: true });
-        json(res, await facilitator.advise(ws, user, body));
+        if (body.stream === true) sse = createSSE(res);
+        const adviceResult = await facilitator.advise(
+          ws,
+          user,
+          body,
+          undefined,
+          sse ? (chunk) => sse.delta(chunk) : undefined,
+        );
+        if (sse?.active()) sse.done(adviceResult);
+        else json(res, adviceResult);
         return;
       }
       if (route === 'join-requests' && req.method === 'GET') {
@@ -994,6 +1046,154 @@ export function createApp(config = configuration(), overrides = {}) {
         json(res, view(ws, user));
         return;
       }
+      const compactVoice = (transcript, max) => {
+        const raw = withoutPictures(transcript);
+        const chars = [...raw];
+        if (chars.length <= max) return raw;
+        const marker = '【続きの記録】';
+        const markerAt = raw.indexOf(marker);
+        if (raw.startsWith('【ここまでの議論の要約】') && markerAt > 0) {
+          const summaryLimit = Math.min(3000, Math.floor(max * 0.4));
+          const summary = [...raw.slice(0, markerAt).trim()].slice(0, summaryLimit).join('');
+          const tailLimit = Math.max(0, max - [...summary].length - 2);
+          return `${summary}\n\n${chars.slice(-tailLimit).join('')}`;
+        }
+        return chars.slice(-max).join('');
+      };
+      const compactOutline = (discussion, { includePress = false, includePoints = true } = {}) => {
+        const out = {};
+        for (const key of ['headline', 'who', 'what', 'how', 'keywords']) {
+          const v = String(discussion[key] || '').trim();
+          if (v) out[key] = v;
+        }
+        if (Array.isArray(discussion.features) && discussion.features.some((x) => String(x || '').trim()))
+          out.features = discussion.features.map((x) => String(x || '').trim()).filter(Boolean);
+        if (includePoints && String(discussion.points || '').trim())
+          out.points = String(discussion.points).trim();
+        if (includePress && String(discussion.pressRelease || '').trim())
+          out.pressRelease = String(discussion.pressRelease).trim();
+        return out;
+      };
+      const mindMapLines = (nodes) => {
+        const lines = [];
+        const walk = (parent, depth) => {
+          for (const n of nodes.filter((x) =>
+            parent === 'theme' ? x.parent === 'theme' || x.parent === null : x.parent === parent,
+          )) {
+            if (depth > 6 || lines.length >= 150) return;
+            lines.push('  '.repeat(depth) + '・' + n.text);
+            walk(n.id, depth + 1);
+          }
+        };
+        walk('theme', 0);
+        return lines;
+      };
+      const applyAiResult = async (p, pngBase64) => {
+        let currentWs = store.get('workshops', wsId);
+        access(store, currentWs, user, true);
+        let team = teamFor(currentWs, user, p.teamId);
+        const r = p.result;
+        let mapBefore = captureMap(currentWs, team),
+          added;
+        if (p.task === 'image' && (p.kind === 'graphic' || p.kind === 'chat')) {
+          const image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : pngBase64);
+          added = keepPicture(currentWs, team, p.kind === 'graphic' ? 'グラレコ' : 'AI画像', {
+            mime: 'image/png',
+            base64: image.base64,
+            w: image.width || 0,
+            h: image.height || 0,
+          });
+        } else if (p.task === 'image') {
+          team.image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : pngBase64);
+          const idea = saveIdea(store, currentWs, team);
+          for (const key of [team.id, idea.id]) {
+            if (currentWs.notionVoteBaseline?.ideas) delete currentWs.notionVoteBaseline.ideas[key];
+            for (const ballot of Object.values(currentWs.votes.ideas)) delete ballot[key];
+          }
+          added = { id: idea.image.key, kind: 'ペーパープロト' };
+          addToRecord(team, pictureMark(added.kind, added.id));
+        } else if (p.task === 'transcribe') {
+          if (p.destination === 'map') {
+            requireThat(team.nodes.length < 500, '項目は500件以内です');
+            const words = text(r.text, 500);
+            requireThat(words, '文字起こしが空でした');
+            team.nodes.push({ id: id(), text: words, parent: null, group: 0 });
+          } else {
+            ({ ws: currentWs, team } = await appendTranscript(
+              wsId,
+              user,
+              p.teamId,
+              text(r.text, 30000),
+            ));
+            mapBefore = captureMap(currentWs, team);
+          }
+        } else if (p.task === 'summarize') {
+          for (const [key, max] of Object.entries({
+            headline: 100,
+            what: 40,
+            who: 40,
+            how: 120,
+            points: 5000,
+            keywords: 500,
+          }))
+            if (r[key] !== undefined)
+              team.discussion[key] = [...String(r[key]).trim()].slice(0, max).join('');
+          if (Array.isArray(r.features))
+            team.discussion.features = [0, 1, 2].map((i) =>
+              [...String(r.features[i] ?? '').replace(/\s*\n\s*/g, ' ').trim()]
+                .slice(0, 200)
+                .join(''),
+            );
+        } else if (p.task === 'evaluate') {
+          team.discussion.assessment = evaluationResult(r);
+        } else if (p.task === 'pressRelease') {
+          team.discussion.pressRelease = [...String(r.text || '').trim()].slice(0, 3000).join('');
+          requireThat(team.discussion.pressRelease, '原稿が返りませんでした', 502);
+          addToRecord(
+            team,
+            `【模擬プレスリリース｜${deckLabel(team)}】\n${team.discussion.pressRelease}`,
+          );
+        } else if (p.task === 'keywords') team.discussion.keywords = text(r.keywords, 500);
+        else if (p.task === 'classify') {
+          const before = team.nodes.map((n) => ({ id: n.id, group: n.group }));
+          requireThat(Array.isArray(r.groups) && r.groups.length <= 8, '分類形式が不正です', 502);
+          const seen = new Set();
+          for (const [i, g] of r.groups.entries()) {
+            requireThat(Array.isArray(g.nodeIds), '分類形式が不正です', 502);
+            for (const nodeId of g.nodeIds) {
+              requireThat(!seen.has(nodeId), '分類が重複しています', 502);
+              seen.add(nodeId);
+              const node = team.nodes.find((n) => n.id === nodeId);
+              if (!node && p.fromChat) continue;
+              requireThat(node, '分類項目が不正です', 502);
+              node.group = (i + 1) % 8;
+            }
+          }
+          team.lastGrouping = {
+            before,
+            applied: team.nodes.map((n) => ({ id: n.id, group: n.group })),
+          };
+        } else throw new Fault(400, '質問は画面で参照し、回答を項目へ追加してください');
+        recordMapUndo(store, currentWs, team, user, mapBefore);
+        currentWs.revision++;
+        store.put('workshops', currentWs.id, currentWs);
+        if (currentWs.notion && p.task === 'image')
+          currentWs = notion.content.schedule(currentWs, p.teamId, 'image');
+        else if (
+          currentWs.notion &&
+          (['summarize', 'pressRelease', 'keywords', 'evaluate'].includes(p.task) ||
+            (p.task === 'transcribe' && p.destination !== 'map'))
+        )
+          currentWs = notion.content.schedule(
+            currentWs,
+            p.teamId,
+            'auto',
+            Date.now(),
+            undefined,
+            p.task === 'transcribe' ? 600000 : undefined,
+          );
+        return { ws: currentWs, added };
+      };
       if (route === 'ai' && req.method === 'POST') {
         access(store, ws, user, true);
         const team = teamFor(ws, user, body.teamId);
@@ -1007,21 +1207,39 @@ export function createApp(config = configuration(), overrides = {}) {
           deck: team.deck,
           discussion: team.discussion,
         };
-        // What the team said (① voice log) is named material for the outline, the press
-        // release and the pictures. Its latest part is sent, sized to the task.
-        const voice = (max) => [...withoutPictures(team.discussion.transcript)].slice(-max).join('');
+        const voice = (max) => compactVoice(team.discussion.transcript, max);
         let overrides;
         if (['summarize', 'pressRelease', 'image', 'evaluate'].includes(body.task)) {
-          // An earlier evaluation is not material for the next one.
-          const { transcript, rounds, running, assessment, ...outline } = team.discussion;
+          const outline = compactOutline(team.discussion, {
+            includePress: body.task === 'evaluate',
+            includePoints: body.task === 'pressRelease' || body.task === 'evaluate',
+          });
+          const sparseOutline = !outline.headline && !outline.who && !outline.what && !outline.how;
+          if (body.task === 'image' && sparseOutline) {
+            if (team.discussion.points?.trim())
+              outline.points = [...team.discussion.points.trim()].slice(0, 400).join('');
+            if (team.discussion.pressRelease?.trim())
+              outline.pressRelease = [...team.discussion.pressRelease.trim()].slice(0, 500).join('');
+          }
+          const voiceLimit =
+            body.task === 'image'
+              ? 1200
+              : body.task === 'pressRelease'
+                ? sparseOutline
+                  ? 10000
+                  : 6000
+                : body.task === 'evaluate'
+                  ? 10000
+                  : 12000;
+          const mapOutline = body.task === 'summarize' ? mindMapLines(team.nodes) : null;
           input = {
             theme: input.theme,
             選択したカード: team.deck
               .map((cardId) => team.nodes.find((n) => n.id === cardId)?.text)
               .filter(Boolean),
             企画内容: outline,
-            音声ログ: voice(body.task === 'image' ? 3000 : body.task === 'pressRelease' ? 20000 : 40000),
-            ...(body.task === 'summarize' ? { nodes: team.nodes } : {}),
+            音声ログ: voice(voiceLimit),
+            ...(mapOutline?.length ? { マインドマップ: mapOutline.join('\n') } : {}),
             // v0.39: the outline and the deck lead; the discussion is the background.
             ...(['summarize', 'evaluate'].includes(body.task) ? {} : { 作成方針: generationPolicy }),
           };
@@ -1037,22 +1255,12 @@ export function createApp(config = configuration(), overrides = {}) {
         if (body.task === 'image' && body.kind === 'chat') {
           const wish = text(body.prompt, 2000);
           requireThat(wish, '作成したい画像の内容を入力してください');
-          input = { 依頼: wish, テーマ: input.theme, ディスカッションの記録: voice(3000) };
+          input = { 依頼: wish, テーマ: input.theme, ディスカッションの記録: voice(1500) };
           overrides = { imagePrompt: chatImagePrompt };
         }
         // グラレコ: one picture of the meeting from the voice log and the mind map.
         if (body.task === 'image' && body.kind === 'graphic') {
-          const lines = [];
-          const walk = (parent, depth) => {
-            for (const n of team.nodes.filter((x) =>
-              parent === 'theme' ? x.parent === 'theme' || x.parent === null : x.parent === parent,
-            )) {
-              if (depth > 6 || lines.length >= 150) return;
-              lines.push('  '.repeat(depth) + '・' + n.text);
-              walk(n.id, depth + 1);
-            }
-          };
-          walk('theme', 0);
+          const lines = mindMapLines(team.nodes);
           requireThat(
             lines.length || withoutPictures(team.discussion.transcript).trim(),
             'グラレコにする音声ログかマインドマップがまだありません',
@@ -1063,7 +1271,7 @@ export function createApp(config = configuration(), overrides = {}) {
             タイトル: `${day.getUTCMonth() + 1}/${day.getUTCDate()} ${ws.name}`,
             テーマ: input.theme,
             マインドマップ: lines.join('\n'),
-            音声ログ: voice(8000),
+            音声ログ: voice(5000),
           };
           overrides = { imagePrompt: ai.settings().graphicPrompt };
         }
@@ -1086,15 +1294,48 @@ export function createApp(config = configuration(), overrides = {}) {
           409,
         );
         if (busy) generating.add(busy);
+        if (body.stream === true && body.task === 'pressRelease') sse = createSSE(res);
         let result;
         try {
-          result = await ai.run(body.task, input, user.email, overrides);
+          result = await ai.run(
+            body.task,
+            input,
+            user.email,
+            overrides,
+            sse ? (chunk) => sse.delta(chunk) : undefined,
+          );
         } finally {
           if (busy) generating.delete(busy);
         }
         ws = store.get('workshops', wsId);
         access(store, ws, user, true);
         teamFor(ws, user, body.teamId);
+        const taskKind =
+          body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : undefined;
+        const canDirectApply =
+          body.apply === true &&
+          (['summarize', 'evaluate', 'pressRelease', 'keywords'].includes(body.task) ||
+            (body.task === 'image' && typeof result?.pngBase64 === 'string'));
+        if (canDirectApply) {
+          const applied = await applyAiResult({
+            task: body.task,
+            kind: taskKind,
+            teamId: body.teamId,
+            destination: body.destination,
+            result,
+          });
+          const payload = {
+            proposal: null,
+            applied: true,
+            task: body.task,
+            result: body.task === 'image' ? {} : result,
+            workshop: view(applied.ws, user),
+            ...(applied.added ? { addedPicture: applied.added } : {}),
+          };
+          if (sse?.active()) sse.done(payload);
+          else json(res, payload);
+          return;
+        }
         // Image generation takes minutes and other teams keep editing meanwhile, so a
         // workshop-wide revision change must not throw the (already paid) result away.
         const proposal = id();
@@ -1105,12 +1346,14 @@ export function createApp(config = configuration(), overrides = {}) {
           teamId: body.teamId,
           revision,
           task: body.task,
-          kind: body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : undefined,
+          kind: taskKind,
           destination: body.destination,
           result,
           expires: Date.now() + 600000,
         });
-        json(res, { proposal, task: body.task, result });
+        const payload = { proposal, applied: false, task: body.task, result };
+        if (sse?.active()) sse.done(payload);
+        else json(res, payload);
         return;
       }
       if (route === 'apply' && req.method === 'POST') {
@@ -1120,128 +1363,16 @@ export function createApp(config = configuration(), overrides = {}) {
           p?.type === 'ai' && p.email === user.email && p.wsId === wsId && p.expires > Date.now(),
           '提案が無効または期限切れです',
         );
-        let team = teamFor(ws, user, p.teamId);
-        const r = p.result;
-        let mapBefore = captureMap(ws, team),
-          added;
-        if (p.task === 'image' && (p.kind === 'graphic' || p.kind === 'chat')) {
-          // Kept apart from the paper prototype (no deck, no votes): every one made goes to
-          // the end of the ① record, so earlier ones stay.
-          const image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : body.pngBase64);
-          added = keepPicture(ws, team, p.kind === 'graphic' ? 'グラレコ' : 'AI画像', {
-            mime: 'image/png',
-            base64: image.base64,
-            w: image.width || 0,
-            h: image.height || 0,
-          });
-        } else if (p.task === 'image') {
-          // Non-PNG results (JPEG/WebP) arrive converted to PNG by the reviewing browser.
-          team.image = validatePNG(typeof r.pngBase64 === 'string' ? r.pngBase64 : body.pngBase64);
-          // The image belongs to the current deck, which ④ shows as its own entry; a new
-          // image starts that deck's votes again.
-          const idea = saveIdea(store, ws, team);
-          for (const key of [team.id, idea.id]) {
-            if (ws.notionVoteBaseline?.ideas) delete ws.notionVoteBaseline.ideas[key];
-            for (const ballot of Object.values(ws.votes.ideas)) delete ballot[key];
-          }
-          // The same picture shows at the end of the ① record (it stays stored with its deck).
-          added = { id: idea.image.key, kind: 'ペーパープロト' };
-          addToRecord(team, pictureMark(added.kind, added.id));
-        } else if (p.task === 'transcribe') {
-          if (p.destination === 'map') {
-            requireThat(team.nodes.length < 500, '項目は500件以内です');
-            const words = text(r.text, 500);
-            requireThat(words, '文字起こしが空でした');
-            team.nodes.push({ id: id(), text: words, parent: null, group: 0 });
-          } else {
-            // ① keeps recording for hours: when the log is full, the oldest part goes.
-            // (Others may edit while its summary is made, so the workshop is read again.)
-            ({ ws, team } = await appendTranscript(wsId, user, p.teamId, text(r.text, 30000)));
-            mapBefore = captureMap(ws, team);
-          }
-        } else if (p.task === 'summarize') {
-          for (const [key, max] of Object.entries({
-            headline: 100,
-            what: 40,
-            who: 40,
-            how: 120,
-            points: 5000,
-            keywords: 500,
-          }))
-            // A model sometimes answers longer than asked: cut it, rather than lose the answer.
-            if (r[key] !== undefined)
-              team.discussion[key] = [...String(r[key]).trim()].slice(0, max).join('');
-          // 「たたき台を生成」 also drafts the three features, one line each.
-          if (Array.isArray(r.features))
-            team.discussion.features = [0, 1, 2].map((i) =>
-              [...String(r.features[i] ?? '').replace(/\s*\n\s*/g, ' ').trim()].slice(0, 200).join(''),
-            );
-        } else if (p.task === 'evaluate') {
-          // ③ アイデアの評価: kept with the open deck (a new one replaces it).
-          team.discussion.assessment = evaluationResult(r);
-        } else if (p.task === 'pressRelease') {
-          team.discussion.pressRelease = [...String(r.text || '').trim()].slice(0, 3000).join('');
-          requireThat(team.discussion.pressRelease, '原稿が返りませんでした', 502);
-          addToRecord(team, `【模擬プレスリリース｜${deckLabel(team)}】\n${team.discussion.pressRelease}`);
-        } else if (p.task === 'keywords') team.discussion.keywords = text(r.keywords, 500);
-        else if (p.task === 'classify') {
-          const before = team.nodes.map((n) => ({ id: n.id, group: n.group }));
-          requireThat(Array.isArray(r.groups) && r.groups.length <= 8, '分類形式が不正です', 502);
-          const seen = new Set();
-          for (const [i, g] of r.groups.entries()) {
-            requireThat(Array.isArray(g.nodeIds), '分類形式が不正です', 502);
-            for (const nodeId of g.nodeIds) {
-              requireThat(!seen.has(nodeId), '分類が重複しています', 502);
-              seen.add(nodeId);
-              const node = team.nodes.find((n) => n.id === nodeId);
-              // A topic the AI chat grouped may have been deleted since: skip it.
-              if (!node && p.fromChat) continue;
-              requireThat(node, '分類項目が不正です', 502);
-              // v0.39: a group shows as the topic's background colour, and 0 is "none":
-              // the first seven groups get a colour each.
-              node.group = (i + 1) % 8;
-            }
-          }
-          team.lastGrouping = {
-            before,
-            applied: team.nodes.map((n) => ({ id: n.id, group: n.group })),
-          };
-        } else throw new Fault(400, '質問は画面で参照し、回答を項目へ追加してください');
-        recordMapUndo(store, ws, team, user, mapBefore);
-        ws.revision++;
-        store.put('workshops', ws.id, ws);
+        const applied = await applyAiResult(p, body.pngBase64);
         store.del('challenges', body.proposal);
-        // v0.14: a generated image is recorded in the Notion history.
-        if (ws.notion && p.task === 'image') ws = notion.content.schedule(ws, p.teamId, 'image');
-        // Discussion results reach the Notion history without pressing 「記録を保存」.
-        else if (
-          ws.notion &&
-          (['summarize', 'pressRelease', 'keywords', 'evaluate'].includes(p.task) ||
-            (p.task === 'transcribe' && p.destination !== 'map'))
-        )
-          // The voice log grows every minute; Notion gets it at most every 10 minutes.
-          ws = notion.content.schedule(
-            ws,
-            p.teamId,
-            'auto',
-            Date.now(),
-            undefined,
-            p.task === 'transcribe' ? 600000 : undefined,
-          );
-        json(res, { ...view(ws, user), ...(added ? { addedPicture: added } : {}) });
+        json(res, { ...view(applied.ws, user), ...(applied.added ? { addedPicture: applied.added } : {}) });
         return;
       }
       throw new Fault(404, 'APIがありません');
     } catch (e) {
-      if (!res.headersSent)
-        json(
-          res,
-          {
-            error:
-              e instanceof Fault ? e.message : '処理に失敗しました。サーバー設定を確認してください',
-          },
-          e.status || 500,
-        );
+      const msg = e instanceof Fault ? e.message : '処理に失敗しました。サーバー設定を確認してください';
+      if (sse?.active()) sse.error(msg);
+      else if (!res.headersSent) json(res, { error: msg }, e.status || 500);
       else res.end();
       if (!(e instanceof Fault)) console.error(e.name, e.message);
     }

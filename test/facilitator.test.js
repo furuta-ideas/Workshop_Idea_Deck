@@ -87,9 +87,12 @@ test('相談: 質問・会話履歴・表示トピック・未保存の企画を
   const r = await f.facilitator.advise(f.ws, f.user, body);
   assert.equal(r.source, 'ai');
   assert.equal(r.character, 'leafy');
-  assert.equal([...f.calls[0].input.discussion.transcript].length, 4000);
-  assert.ok(f.calls[0].input.discussion.transcript.endsWith('最後に話したこと。'));
+  assert.equal([...f.calls[0].input.screen.discussion.transcript].length, 4000);
+  assert.ok(f.calls[0].input.screen.discussion.transcript.endsWith('最後に話したこと。'));
+  assert.equal(f.calls[0].input.discussion, undefined);
+  assert.equal(f.calls[0].input.cards, undefined);
   assert.ok(JSON.stringify(f.calls[0].input).length < 60000);
+  assert.doesNotMatch(f.calls[0].input.systemInstructions, /facilitator-config|phaseMessages/);
   assert.match(f.calls[0].input.systemInstructions, /300字程度までで簡潔に/);
   assert.match(f.calls[0].input.systemInstructions, /聞き返して作業を止めないでください/);
   assert.ok(r.bubble_text.length > 120);
@@ -182,9 +185,11 @@ test('助言: 未接続はmd基本ガイド、外部送信ゼロ・入力/ドラ
 test('助言: 90秒間隔・各フェーズ自動4回、手動は別枠、承認済みAIへ最新mdとカードだけ送る', async (t) => {
   const f = setup(t, true),
     now = Date.now();
+  const { facilitatorPrompt } = await import('../server/facilitator.js');
   let r = await f.facilitator.advise(f.ws, f.user, { ...f.body, event: 'phase_entered' }, now);
   assert.equal(r.source, 'ai');
-  assert.equal(f.calls[0].input.systemInstructions, md);
+  assert.equal(f.calls[0].input.systemInstructions, facilitatorPrompt(md));
+  assert.doesNotMatch(f.calls[0].input.systemInstructions, /phaseMessages/);
   assert.equal(f.calls[0].input.responseSchema.type, 'object');
   assert.equal(f.calls[0].input.votes, undefined);
   assert.equal(f.calls[0].input.members, undefined);
@@ -287,4 +292,38 @@ test('md: 以前の長い仕様書は一度だけ短いプロンプトに置き�
   assert.match(short, /【話し方】/);
   assert.equal(shortenFacilitator(short, md), null);
   assert.equal(shortenFacilitator(md, md), null);
+});
+
+test('相談最適化: クイック相談や一般語ではWeb検索を走らせず、最小スキーマの回答へ既定値を補う', async (t) => {
+  const f = setup(t, true);
+  let searches = 0;
+  f.ai.webSearch = async (q) => {
+    searches++;
+    return [{ title: q, snippet: '記事' }];
+  };
+  f.ai.run = async (task, input) => {
+    f.calls.push({ task, input });
+    return { bubble_text: '結論から申し上げます。', options: [{ field: 'headline', value: '見守り' }] };
+  };
+  const r1 = await f.facilitator.advise(f.ws, f.user, {
+    ...f.body,
+    question: 'この案についてまとめてください',
+    intent: 'headline',
+  });
+  assert.equal(searches, 0);
+  assert.equal(r1.should_speak, true);
+  assert.equal(r1.message_type, 'help_answer');
+  assert.equal(r1.options.length, 1);
+
+  await f.facilitator.advise(f.ws, f.user, {
+    ...f.body,
+    question: 'この課題とは何ですか',
+  });
+  assert.equal(searches, 0);
+
+  await f.facilitator.advise(f.ws, f.user, {
+    ...f.body,
+    question: '最新の防災トレンドを調べてください',
+  });
+  assert.equal(searches, 1);
 });

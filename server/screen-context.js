@@ -93,7 +93,14 @@ export function screenContext(ws, team, body) {
               'keywords',
               'pressRelease',
               'evaluation',
-            ].map((key) => [key, key === 'transcript' ? tail(discussion[key], 12000) : (discussion[key] ?? '')]),
+            ]
+              .map((key) => {
+                if (key === 'transcript') return [key, tail(discussion[key], 4000)];
+                if (key === 'pressRelease')
+                  return [key, [...String(discussion[key] || '')].slice(0, 1500).join('')];
+                return [key, discussion[key] ?? ''];
+              })
+              .filter(([, v]) => (Array.isArray(v) ? v.some(Boolean) : Boolean(v))),
           )
         : undefined,
     // The voice log recorded in ① is context on every step (its latest part).

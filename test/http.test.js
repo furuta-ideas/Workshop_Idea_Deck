@@ -1450,3 +1450,95 @@ test('HTTP: ③アイデアの評価は4つの切り口を各25点で採点し�
     '事業の大きさ（5 / 25点）：',
   ]);
 });
+
+test('HTTP: 1往復保存（apply:true）とSSEストリーミング・モデル一覧取得が動作する', async (t) => {
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  const ws = (await f.req('/api/workshops', { name: '高速化テスト' }, admin)).body,
+    teamId = Object.keys(ws.teams)[0];
+  f.app.ai.config.providers = [
+    {
+      id: 'genspark-enterprise',
+      label: 'test-only',
+      endpoint: 'https://fixture.example.test',
+      keyEnv: 'TEST_GATEWAY_KEY',
+      approvalReference: 'test-only',
+      capabilities: ['summarize', 'pressRelease', 'image', 'questions'],
+    },
+  ];
+  process.env.TEST_GATEWAY_KEY = 'test-only';
+  t.after(() => delete process.env.TEST_GATEWAY_KEY);
+  await f.req(
+    '/api/ai/settings',
+    { provider: 'genspark-enterprise', model: '', chatModel: '', imageQuality: 'standard' },
+    admin,
+  );
+  f.app.ai.genspark.run = async (task, input, key, setting, onDelta) => {
+    if (task === 'pressRelease') {
+      onDelta?.('【タイトル】');
+      onDelta?.('速い未来');
+      return { text: '【タイトル】速い未来\n本文です。' };
+    }
+    if (task === 'image') return { pngBase64: testPNG() };
+    return { headline: '1往復で保存', who: '住民', what: '通知', how: 'アプリ', features: ['速い', '安い', '安心'] };
+  };
+  f.app.ai.run = async (task, input, actor, overrides, onDelta) =>
+    f.app.ai.genspark.run(task, input, 'test', f.app.ai.settings(), onDelta);
+
+  // summarize with apply: true saves in one round-trip.
+  const sum = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'summarize', teamId, apply: true }, admin);
+  assert.equal(sum.status, 200);
+  assert.equal(sum.body.applied, true);
+  assert.equal(sum.body.proposal, null);
+  assert.equal(sum.body.workshop.teams[teamId].discussion.headline, '1往復で保存');
+
+  // PNG image with apply: true saves directly without returning huge base64 back to the browser.
+  const img = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'image', teamId, apply: true }, admin);
+  assert.equal(img.status, 200);
+  assert.equal(img.body.applied, true);
+  assert.equal(img.body.result.pngBase64, undefined);
+  assert.ok(img.body.workshop.teams[teamId].image);
+
+  // pressRelease with stream: true & apply: true streams SSE delta events and finishes with applied workshop.
+  const base = f.app.server.address();
+  const sseRes = await fetch(`http://127.0.0.1:${base.port}/api/workshops/${ws.id}/ai`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: admin.cookie,
+      'X-CSRF-Token': admin.csrf,
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify({ task: 'pressRelease', teamId, apply: true, stream: true }),
+  });
+  assert.equal(sseRes.status, 200);
+  assert.match(sseRes.headers.get('content-type'), /text\/event-stream/);
+  const sseText = await sseRes.text();
+  assert.match(sseText, /event: delta[\s\S]*速い未来/);
+  assert.match(sseText, /event: done[\s\S]*"applied":true/);
+  assert.match(f.app.store.get('workshops', ws.id).teams[teamId].discussion.pressRelease, /速い未来/);
+});
+
+test('HTTP: 接続中Gensparkメールアドレスは管理者/api/meだけに返し、一般参加者には出さない', async (t) => {
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  f.app.store.put('users', 'editor@example.test', {
+    id: id(),
+    email: 'editor@example.test',
+    admin: false,
+    passkeys: [],
+  });
+  const editor = await f.login('editor@example.test');
+  f.app.ai.genspark.verify = async () => ({
+    status: 'ok',
+    data: { email: 'genspark-owner@example.test', credit_balance: 300 },
+  });
+  await f.req('/api/ai/connect', { apiKey: 'gsk-test-fixture-secret' }, admin);
+  const adminMe = await f.req('/api/me', undefined, admin);
+  assert.equal(adminMe.status, 200);
+  assert.equal(adminMe.body.credit.accountEmail, 'genspark-owner@example.test');
+  const editorMe = await f.req('/api/me', undefined, editor);
+  assert.equal(editorMe.status, 200);
+  assert.equal(editorMe.body.credit, undefined);
+  assert.doesNotMatch(JSON.stringify(editorMe.body), /genspark-owner@example\.test/);
+});

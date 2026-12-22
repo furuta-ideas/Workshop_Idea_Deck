@@ -2737,3 +2737,105 @@ test('DOM: ③の「自動評価」は100点満点の合計→良い点→4つ�
     [],
   );
 });
+
+test('DOM: 管理者設定でチャットモデル・画像画質（Image2.5維持）を変更して保存でき、1往復保存も動く', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['summarize', 'image', 'questions'] }],
+    model: '',
+    chatModel: '',
+    imageModel: 'gpt-image-2.5',
+    imageQuality: 'standard',
+  };
+  const f = await setup(t, '管理者', undefined, { ai });
+  click(f, '#settings');
+  await settle();
+  assert.equal(f.doc.querySelector('#ai-image-quality').value, 'standard');
+  f.doc.querySelector('#ai-image-quality').value = 'high';
+  click(f, '#save-settings-bottom');
+  await settle();
+  const savedSettings = f.calls.filter((c) => c.path === '/api/ai/settings').at(-1).body;
+  assert.equal(savedSettings.imageQuality, 'high');
+
+  // Direct one-step apply response skips /apply round-trip.
+  f.doc.querySelector('#modal-close').click();
+  click(f, '[data-tab="2"]');
+  const applyCallsBefore = f.calls.filter((c) => String(c.path).endsWith('/apply')).length;
+  f.team.discussion.headline = '新しい見出し';
+  f.state.aiResponse = {
+    proposal: null,
+    applied: true,
+    task: 'summarize',
+    result: { headline: '1往復で見出し' },
+    workshop: (() => {
+      const next = structuredClone(view(f.ws, { email: 'admin@example.test', admin: true }));
+      next.teams[f.team.id].discussion.headline = '1往復で見出し';
+      return next;
+    })(),
+  };
+  click(f, '[data-ai="summarize"]');
+  await settle();
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/apply')).length, applyCallsBefore);
+  assert.equal(f.doc.querySelector('#headline').value, '1往復で見出し');
+});
+
+test('DOM: Genspark接続済みでも設定画面に現在のアカウントと再接続ボタンを出し、切り替え後に表示を更新する', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['questions'] }],
+    model: '',
+    chatModel: '',
+    imageModel: 'gpt-image-2.5',
+    imageQuality: 'standard',
+  };
+  const f = await setup(t, '管理者', undefined, {
+    ai,
+    credit: { balance: 1200, total: 2000, accountEmail: 'first@example.test', usage: {} },
+  });
+  // Check /api/me mock in setup returns credit? Let's override fetch for /api/me and login endpoints.
+  const baseFetch = f.window.fetch;
+  f.window.fetch = async (path, options = {}) => {
+    if (path === '/api/me') {
+      const r = await baseFetch(path, options);
+      const data = await r.json();
+      data.credit = { balance: 1200, total: 2000, accountEmail: 'first@example.test', usage: {} };
+      return { ok: true, status: 200, json: async () => data };
+    }
+    if (path === '/api/ai/login/start')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          requestId: 'req-switch',
+          authUrl: 'https://www.genspark.ai/auth?code=switch',
+          pollMs: 1,
+          expiresAt: Date.now() + 60000,
+        }),
+      };
+    if (path === '/api/ai/login/poll')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'connected',
+          ai,
+          credit: { balance: 900, total: 1000, accountEmail: 'second@example.test', usage: {} },
+        }),
+      };
+    return baseFetch(path, options);
+  };
+  f.window.open = () => {};
+  f.window.setTimeout = (fn) => {
+    fn();
+    return 1;
+  };
+  click(f, '#settings');
+  await settle();
+  assert.match(f.doc.querySelector('#genspark-account-line').textContent, /first@example\.test/);
+  assert.match(f.doc.querySelector('#genspark-browser-login').textContent, /別のGensparkアカウントで接続し直す/);
+  click(f, '#genspark-browser-login');
+  await settle();
+  await settle();
+  assert.match(f.doc.querySelector('#genspark-account-line').textContent, /second@example\.test/);
+  assert.match(f.doc.querySelector('#genspark-login-status').textContent, /second@example\.test/);
+});

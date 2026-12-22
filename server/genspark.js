@@ -21,32 +21,155 @@ const PASS_MS = 240000,
 export const premiumImageModel = 'gpt-image-2.5';
 // v0.24: the owner's prompts ask for GPT Image 2.5, so that is the default now.
 export const defaultImageModel = premiumImageModel;
-// Premium image models (2.5 and later) get the 2K size and the "flare" tier.
+// Premium image models (2.5 and later) support 2K and the "flare" tier when imageQuality === 'high'.
 const premiumImage = /^gpt-image-2\.[5-9]/;
-// Text model when none is set: a free model first, then the cheapest one the catalog prices,
-// then a light model by name, and only then Genspark's own default.
+const nonTextModel = /image|audio|embed|tts/i;
+const slowReasoningModel = /thinking|reason|deep-research|\bo[134]\b/i;
+const fastPatterns = [/flash-lite/i, /nano/i, /haiku/i, /flash/i, /mini/i, /lite|instant|fast/i];
+function modelCost(models, id) {
+  const c = models[id]?.cost;
+  const n = c && typeof c === 'object' ? Number(c.input ?? 0) + Number(c.output ?? 0) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+function fastRank(id) {
+  const idx = fastPatterns.findIndex((re) => re.test(id));
+  if (idx >= 0) return slowReasoningModel.test(id) ? idx + 20 : idx;
+  return slowReasoningModel.test(id) ? 200 : 100;
+}
 // A model that answers quickly, by the usual names of the light model lines; '' if none.
 export function pickFastModel(models) {
-  const ids = Object.keys(models || {});
-  for (const name of [/flash-lite/i, /nano/i, /haiku/i, /flash/i, /mini/i, /lite|instant|fast/i]) {
-    const found = ids.find((id) => name.test(id) && !/image|audio|embed|tts/i.test(id));
-    if (found) return found;
+  const ids = Object.keys(models || {}).filter(
+    (id) => !nonTextModel.test(id) && !slowReasoningModel.test(id),
+  );
+  for (const name of fastPatterns) {
+    const matches = ids
+      .filter((id) => name.test(id))
+      .sort((a, b) => (modelCost(models, a) ?? Infinity) - (modelCost(models, b) ?? Infinity));
+    if (matches.length) return matches[0];
   }
   return '';
 }
 export function pickTextModel(models, fallback) {
-  const ids = Object.keys(models || {});
-  const cost = (id) => {
-    const c = models[id]?.cost;
-    const n = c && typeof c === 'object' ? Number(c.input ?? 0) + Number(c.output ?? 0) : NaN;
-    return Number.isFinite(n) ? n : null;
-  };
-  const priced = ids.filter((id) => cost(id) !== null).sort((a, b) => cost(a) - cost(b));
+  const all = Object.keys(models || {});
+  const textIds = all.filter((id) => !nonTextModel.test(id));
+  const ids = textIds.length ? textIds : all;
+  const priced = ids
+    .filter((id) => modelCost(models, id) !== null)
+    .sort((a, b) => modelCost(models, a) - modelCost(models, b) || fastRank(a) - fastRank(b));
   if (priced.length) return priced[0];
-  const flagged = ids.find((id) => models[id]?.free === true || /(^|[-_/])free($|[-_/])/i.test(id));
-  if (flagged) return flagged;
-  const light = ids.find((id) => /haiku|flash|mini|lite|nano/i.test(id));
-  return light || fallback || ids[0] || '';
+  const flagged = ids
+    .filter((id) => models[id]?.free === true || /(^|[-_/])free($|[-_/])/i.test(id))
+    .sort((a, b) => fastRank(a) - fastRank(b));
+  if (flagged.length) return flagged[0];
+  const light = ids
+    .filter((id) => /haiku|flash|mini|lite|nano/i.test(id))
+    .sort((a, b) => fastRank(a) - fastRank(b));
+  return light[0] || fallback || ids[0] || '';
+}
+// Extract the string value of a single JSON field incrementally as tokens stream in.
+export function createJsonFieldStreamer(fieldName, onDelta) {
+  const needle = `"${fieldName}"`;
+  let buf = '',
+    phase = 'search',
+    escaped = false,
+    unicode = null;
+  const emit = (ch) => {
+    if (ch) onDelta(ch);
+  };
+  return (chunk) => {
+    if (phase === 'done' || !chunk) return;
+    buf += chunk;
+    if (phase === 'search') {
+      const idx = buf.indexOf(needle);
+      if (idx < 0) {
+        buf = buf.slice(-needle.length);
+        return;
+      }
+      buf = buf.slice(idx + needle.length);
+      phase = 'colon';
+    }
+    if (phase === 'colon') {
+      const m = /^\s*:\s*"/.exec(buf);
+      if (!m) {
+        if (buf.length > 32 && !/^\s*(?::\s*)?$/.test(buf)) phase = 'done';
+        return;
+      }
+      buf = buf.slice(m[0].length);
+      phase = 'value';
+    }
+    let out = '';
+    for (let i = 0; i < buf.length; i++) {
+      const ch = buf[i];
+      if (unicode !== null) {
+        unicode += ch;
+        if (unicode.length === 4) {
+          const code = Number.parseInt(unicode, 16);
+          if (Number.isFinite(code)) out += String.fromCharCode(code);
+          unicode = null;
+        }
+        continue;
+      }
+      if (escaped) {
+        escaped = false;
+        if (ch === 'n') out += '\n';
+        else if (ch === 'r') out += '\r';
+        else if (ch === 't') out += '\t';
+        else if (ch === 'u') unicode = '';
+        else out += ch;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        emit(out);
+        phase = 'done';
+        buf = '';
+        return;
+      }
+      out += ch;
+    }
+    emit(out);
+    buf = '';
+  };
+}
+// Format image-generation input concisely instead of raw JSON, keeping only useful fields.
+export function formatImagePayload(payload) {
+  if (!payload || typeof payload !== 'object') return String(payload || '');
+  const lines = [];
+  const push = (label, value) => {
+    const s = String(value ?? '').trim();
+    if (s) lines.push(`${label}：${s}`);
+  };
+  push('タイトル', payload['タイトル']);
+  push('依頼', payload['依頼']);
+  push('テーマ', payload.theme || payload['テーマ']);
+  if (Array.isArray(payload['選択したカード']) && payload['選択したカード'].length)
+    lines.push(`選択したカード：${payload['選択したカード'].join('／')}`);
+  const outline = payload['企画内容'] || payload.discussion;
+  if (outline && typeof outline === 'object') {
+    push('一言で言うと', outline.headline);
+    push('対象（Who）', outline.who);
+    push('提供価値（What）', outline.what);
+    push('実現方法（How）', outline.how);
+    if (Array.isArray(outline.features) && outline.features.some((f) => String(f || '').trim()))
+      lines.push(
+        `特長：${outline.features
+          .map((f) => String(f || '').trim())
+          .filter(Boolean)
+          .join('／')}`,
+      );
+    push('キーワード', outline.keywords);
+    if (outline.points && !outline.headline && !outline.what)
+      push('論点', [...String(outline.points)].slice(0, 400).join(''));
+    if (outline.pressRelease && !outline.headline && !outline.what)
+      push('プレスリリース要点', [...String(outline.pressRelease)].slice(0, 500).join(''));
+  }
+  push('マインドマップ', payload['マインドマップ']);
+  push('ディスカッションの記録', payload['ディスカッションの記録']);
+  push('音声ログ', payload['音声ログ']);
+  return lines.length ? lines.join('\n') : JSON.stringify(payload);
 }
 // Readable detail from a Genspark error body, without echoing anything long.
 function detail(raw) {
@@ -202,8 +325,9 @@ export class Genspark {
   async verify(key) {
     const result = await this.request('me', key, undefined, { timeout: 20000 });
     requireThat(result && result.status !== 'error', 'Genspark APIキーを確認してください', 502);
+    return result;
   }
-  async text(task, payload, key, setting) {
+  async textCatalog(key) {
     // Discover the official proxy URL and permitted model catalog instead of guessing endpoints.
     // The catalog rarely changes; asking for it on every chat message made replies slow.
     this.catalogs ||= new Map();
@@ -230,19 +354,29 @@ export class Genspark {
       'Gensparkの接続先を確認してください',
       502,
     );
-    // The AI chat and the voice-log summary use a fast model; the rest keep the default.
-    // v0.28: the chat is quick again. (Its prompt now tells it to answer instead of asking
-    // back, which was the trouble with the light models.) 管理者設定 can name another model.
-    const quick = payload.mode === 'facilitation' || payload.mode === 'compact';
+    const fallback = catalog.model?.startsWith('genspark-llm-proxy/')
+      ? catalog.model.slice('genspark-llm-proxy/'.length)
+      : '';
+    return {
+      base,
+      models: provider.models,
+      fastModel: pickFastModel(provider.models),
+      textModel: pickTextModel(provider.models, fallback),
+    };
+  }
+  async text(task, payload, key, setting, onDelta) {
+    const { base, models, fastModel, textModel } = await this.textCatalog(key);
+    const { mode, systemInstructions, responseSchema, ...userPayload } = payload || {};
+    // AIチャット・圧縮・概要抽出/分類は軽量モデルを優先し、模擬プレスと評価は設定または最安・軽量モデルを使う。
+    const chatMode = mode === 'facilitation' || mode === 'compact';
+    const lightTask = ['summarize', 'keywords', 'classify', 'questions'].includes(task);
     const model =
-      (quick && (setting.chatModel || pickFastModel(provider.models))) ||
+      (chatMode && (setting.chatModel || fastModel)) ||
       setting.model ||
-      pickTextModel(
-        provider.models,
-        catalog.model?.startsWith('genspark-llm-proxy/') ? catalog.model.slice('genspark-llm-proxy/'.length) : '',
-      );
+      (lightTask && fastModel) ||
+      textModel;
     requireThat(
-      model && Object.hasOwn(provider.models, model),
+      model && Object.hasOwn(models, model),
       'Gensparkで利用できる文章モデルがありません。開発者に文章モデルの指定を依頼してください',
       503,
     );
@@ -251,11 +385,12 @@ export class Genspark {
         ? setting.pressReleasePrompt
         : task === 'evaluate'
           ? evaluationPrompt
-          : payload.mode === 'compact'
-          ? '次のtranscriptはワークショップの議論の文字起こしです。誰が何を課題と感じ、どんなアイデア・根拠・結論・未解決の論点が出たかを落とさずに、日本語の箇条書きで3000字以内に圧縮してください。固有名詞と数字は残します。{"text":"…"} の形式のJSONのみを出力してください。'
-        : payload.mode === 'facilitation'
-          ? `${payload.systemInstructions}\nresponseSchemaに厳密に従うJSONのみを出力してください。`
-          : `日本語で回答し、次の形式のJSONのみを出力してください：${schemas[task]}`;
+          : mode === 'compact'
+            ? '次のtranscriptはワークショップの議論の文字起こしです。誰が何を課題と感じ、どんなアイデア・根拠・結論・未解決の論点が出たかを落とさずに、日本語の箇条書きで3000字以内に圧縮してください。固有名詞と数字は残します。{"text":"…"} の形式のJSONのみを出力してください。'
+            : mode === 'facilitation'
+              ? `${systemInstructions}\n次のresponseSchemaに厳密に従うJSONのみを出力してください：\n${JSON.stringify(responseSchema)}`
+              : `日本語で回答し、次の形式のJSONのみを出力してください：${schemas[task]}`;
+    const wantStream = typeof onDelta === 'function' && (task === 'pressRelease' || mode === 'facilitation');
     const r = await this.transport(`${base.href.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       redirect: 'manual',
@@ -265,15 +400,49 @@ export class Genspark {
         model,
         messages: [
           { role: 'system', content: instruction },
-          { role: 'user', content: JSON.stringify(payload) },
+          { role: 'user', content: JSON.stringify(userPayload) },
         ],
-        stream: false,
+        stream: wantStream,
       }),
     });
     requireThat(r.ok, 'Gensparkの文章生成に失敗しました', 502);
-    const raw = await r.text();
-    requireThat(raw.length < 200000, '文章生成の応答が大きすぎます', 502);
-    const content = JSON.parse(raw).choices?.[0]?.message?.content;
+    let content = '';
+    const contentType = r.headers?.get?.('content-type') || '';
+    if (wantStream && contentType.includes('text/event-stream') && r.body?.getReader) {
+      const emit =
+        mode === 'facilitation' ? createJsonFieldStreamer('bubble_text', onDelta) : onDelta;
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let pending = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value) pending += decoder.decode(value, { stream: !done });
+        const lines = pending.split('\n');
+        pending = done ? '' : lines.pop() || '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(data);
+            const delta = chunk.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta) {
+              content += delta;
+              requireThat(content.length < 200000, '文章生成の応答が大きすぎます', 502);
+              emit(delta);
+            } else if (!content && typeof chunk.choices?.[0]?.message?.content === 'string') {
+              content = chunk.choices[0].message.content;
+            }
+          } catch {}
+        }
+        if (done) break;
+      }
+    } else {
+      const raw = await r.text();
+      requireThat(raw.length < 200000, '文章生成の応答が大きすぎます', 502);
+      content = JSON.parse(raw).choices?.[0]?.message?.content;
+    }
     requireThat(
       typeof content === 'string' && content.trim(),
       'Gensparkから文章が返りませんでした',
@@ -347,9 +516,10 @@ export class Genspark {
     walk(data, 0);
     return found.length ? found : JSON.stringify(data ?? '').slice(0, 6000) || null;
   }
-  async run(task, payload, key, setting) {
+  async run(task, payload, key, setting, onDelta) {
     if (task === 'image') {
       const model = setting.imageModel || defaultImageModel;
+      const highQuality = setting.imageQuality === 'high';
       let schema = null;
       try {
         schema = await this.imageSchema(key);
@@ -364,13 +534,20 @@ export class Genspark {
         'image_generation',
         key,
         {
-          query: `${setting.imagePrompt}\n\n企画内容：\n${JSON.stringify(payload)}\n出力形式はPNG画像。`,
+          query: `${setting.imagePrompt}\n\n企画内容：\n${formatImagePayload(payload)}\n出力形式はPNG画像。`,
           model,
           aspect_ratio: '16:9',
-          image_size: premiumImage.test(model)
-            ? !schema?.sizes.length || schema.sizes.includes('2k') ? '2k' : 'auto'
-            : !schema?.sizes.length || schema.sizes.includes('1k') ? '1k' : 'auto',
-          ...(premiumImage.test(model) && (!schema?.tiers.length || schema.tiers.includes('flare'))
+          image_size:
+            highQuality && premiumImage.test(model)
+              ? !schema?.sizes.length || schema.sizes.includes('2k')
+                ? '2k'
+                : 'auto'
+              : !schema?.sizes.length || schema.sizes.includes('1k')
+                ? '1k'
+                : 'auto',
+          ...(highQuality &&
+          premiumImage.test(model) &&
+          (!schema?.tiers.length || schema.tiers.includes('flare'))
             ? { tier: 'flare' }
             : {}),
         },
@@ -512,6 +689,6 @@ export class Genspark {
       );
       return { text };
     }
-    return this.text(task, payload, key, setting);
+    return this.text(task, payload, key, setting, onDelta);
   }
 }

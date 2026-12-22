@@ -65,6 +65,23 @@ export function creditTotal(value, depth = 0) {
   }
   return null;
 }
+export function accountEmail(value, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 4) return '';
+  for (const [key, v] of Object.entries(value)) {
+    if (
+      /email/i.test(key) &&
+      typeof v === 'string' &&
+      v.length <= 254 &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())
+    )
+      return v.trim();
+  }
+  for (const v of Object.values(value)) {
+    const found = accountEmail(v, depth + 1);
+    if (found) return found;
+  }
+  return '';
+}
 export class AI {
   constructor(store, config, transport = fetch) {
     this.store = store;
@@ -72,7 +89,7 @@ export class AI {
     this.transport = transport === fetch ? fetch.bind(globalThis) : transport;
     this.genspark = new Genspark(this.transport);
     // The balance lives in memory only (no storage writes); usage stats are stored.
-    this.credit = { balance: null, at: 0, error: '' };
+    this.credit = { balance: null, at: 0, error: '', email: '' };
     this.creditPending = null;
     this.inflight = 0;
   }
@@ -83,9 +100,16 @@ export class AI {
       .request('me', key, undefined, { timeout: 20000 })
       .then((me) => {
         const balance = creditBalance(me);
+        const email = accountEmail(me);
+        if (email) {
+          const cred = this.store.get('kv', 'genspark-credential');
+          if (cred?.key === key && cred.email !== email)
+            this.store.put('kv', 'genspark-credential', { ...cred, email });
+        }
         this.credit = {
           balance,
           total: creditTotal(me) ?? this.creditPeak(balance),
+          email: email || this.credit.email || '',
           at: Date.now(),
           error: balance === null ? 'Gensparkの応答に残クレジットが見つかりません' : '',
         };
@@ -109,6 +133,7 @@ export class AI {
   creditStatus() {
     return {
       ...this.credit,
+      accountEmail: this.store.get('kv', 'genspark-credential')?.email || this.credit.email || '',
       usage: this.store.get('kv', 'ai-usage') || {},
     };
   }
@@ -178,6 +203,7 @@ export class AI {
       ...(saved.provider !== 'genspark-gsk' && !enterpriseReady && this.gskKey() ? { provider: 'genspark-gsk' } : {}),
       ...(misplaced ? { model: '' } : {}),
       imageModel: saved.imageModel || (misplaced ? saved.model : defaultImageModel),
+      imageQuality: saved.imageQuality === 'high' ? 'high' : 'standard',
       imagePrompt: saved.imagePrompt || imagePrompt,
       pressReleasePrompt: saved.pressReleasePrompt || pressReleasePrompt,
       graphicPrompt: saved.graphicPrompt || graphicPrompt,
@@ -191,9 +217,19 @@ export class AI {
       typeof key === 'string' && /^gsk[-_]\S{10,}$/.test(key) && key.length < 1000,
       'GensparkのGSK APIキーを入力してください',
     );
-    await this.genspark.verify(key);
-    this.store.put('kv', 'genspark-credential', { key });
+    const me = await this.genspark.verify(key);
+    const email = accountEmail(me);
+    const balance = creditBalance(me);
+    this.store.del('kv', 'genspark-credit-peak');
+    this.store.put('kv', 'genspark-credential', { key, ...(email ? { email } : {}) });
     this.store.put('kv', 'ai', { ...this.settings(), provider: 'genspark-gsk' });
+    this.credit = {
+      balance,
+      total: creditTotal(me) ?? this.creditPeak(balance),
+      email,
+      at: Date.now(),
+      error: balance === null ? 'Gensparkの応答に残クレジットが見つかりません' : '',
+    };
     // A new key: an earlier refusal no longer applies.
     this.store.put('kv', 'ai-last-error', null);
     return this.publicSettings();
@@ -244,7 +280,7 @@ export class AI {
     this.store.put('challenges', requestId, c);
     const ai = await this.connect(c.pendingKey);
     this.store.del('challenges', requestId);
-    return { status: 'connected', ai };
+    return { status: 'connected', ai, credit: this.creditStatus() };
   }
   async diagnose() {
     const key = this.gskKey();
@@ -289,10 +325,16 @@ export class AI {
       imageModel = model;
       model = '';
     }
+    const qualityInput = body.imageQuality;
+    requireThat(
+      qualityInput === undefined || ['standard', 'high'].includes(qualityInput),
+      '画像画質の設定を確認してください',
+    );
     const result = {
       provider,
       model,
       imageModel: imageModel || defaultImageModel,
+      imageQuality: qualityInput ?? this.settings().imageQuality ?? 'standard',
       imagePrompt: text(body.imagePrompt ?? this.settings().imagePrompt, 6000),
       pressReleasePrompt: text(body.pressReleasePrompt ?? this.settings().pressReleasePrompt, 6000),
       graphicPrompt: text(body.graphicPrompt ?? this.settings().graphicPrompt, 6000),
@@ -302,6 +344,32 @@ export class AI {
     };
     this.store.put('kv', 'ai', result);
     return this.publicSettings();
+  }
+  // Ask Genspark which text models this key may use right now (for admin settings UI).
+  async textModels() {
+    const setting = this.settings();
+    requireThat(this.gskKey(), 'Genspark APIキーが未設定です。管理者設定で接続してください', 503);
+    const catalog = await this.genspark.textCatalog(this.gskKey());
+    const models = Object.entries(catalog.models)
+      .filter(([id]) => !/image|audio|embed|tts/i.test(id))
+      .map(([id, info]) => {
+        const c = info?.cost;
+        const sum =
+          c && typeof c === 'object' ? Number(c.input ?? 0) + Number(c.output ?? 0) : null;
+        return {
+          id,
+          name: typeof info?.name === 'string' && info.name ? info.name : id,
+          free: info?.free === true || sum === 0 || /(^|[-_/])free($|[-_/])/i.test(id),
+          cost: Number.isFinite(sum) ? sum : null,
+        };
+      });
+    return {
+      currentModel: setting.model || '',
+      currentChatModel: setting.chatModel || '',
+      autoTextModel: catalog.textModel,
+      autoFastModel: catalog.fastModel,
+      models,
+    };
   }
   // Ask Genspark which image models this key may use right now.
   async imageModels() {
@@ -323,7 +391,7 @@ export class AI {
       return null;
     }
   }
-  async run(task, payload, actor, overrides) {
+  async run(task, payload, actor, overrides, onDelta) {
     requireThat(tasks.includes(task), '未対応のAI処理です');
     const setting = { ...this.settings(), ...overrides },
       provider = this.config.providers.find((p) => p.id === setting.provider);
@@ -339,14 +407,25 @@ export class AI {
       });
       const alone = this.inflight === 0;
       this.inflight++;
-      const before = alone ? (await this.refreshCredit(Date.now() - this.credit.at > 60000)).balance : null;
-      let measured = alone;
+      const trackCredit = !['questions', 'transcribe'].includes(task);
+      const needBefore =
+        alone &&
+        trackCredit &&
+        (this.credit.balance === null || Date.now() - this.credit.at > 300000);
+      const before = !alone
+        ? null
+        : needBefore
+          ? (await this.refreshCredit(true)).balance
+          : this.credit.balance;
+      let measured = alone && trackCredit;
       try {
-        const result = await this.genspark.run(task, payload, this.gskKey(), setting);
+        const result = await this.genspark.run(task, payload, this.gskKey(), setting, onDelta);
         this.store.audit('ai-complete', { requestId, ended: new Date().toISOString() });
         measured &&= this.inflight === 1;
-        await this.refreshCredit(true);
-        this.recordUsage(task, before, measured);
+        if (trackCredit) {
+          await this.refreshCredit(true);
+          this.recordUsage(task, before, measured);
+        }
         return result;
       } catch (e) {
         void this.refreshCredit(true);
