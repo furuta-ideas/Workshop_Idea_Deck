@@ -181,6 +181,24 @@ function detail(raw) {
     return '';
   }
 }
+// Why Genspark refused a text request, in words the person at the screen can act on.
+async function textFailure(r, model, key) {
+  let reason = '';
+  try {
+    const raw = await r.text();
+    reason = detail(raw) || (raw.trim().startsWith('<') ? '' : raw.trim().slice(0, 200));
+  } catch {}
+  reason = reason.replaceAll(key, '***');
+  const hint =
+    r.status === 401
+      ? '設定画面の「Gensparkにブラウザーで接続」から接続し直してください。'
+      : r.status === 402 || /credit|balance|quota|insufficient/i.test(reason)
+        ? 'Gensparkのクレジット残高とプランを確認してください。'
+        : r.status === 429
+          ? '少し時間をおいて、もう一度お試しください。'
+          : '';
+  return `Gensparkの文章生成に失敗しました（${r.status}）${hint}［モデル：${model}${reason ? `／理由：${reason}` : ''}］`;
+}
 export class Genspark {
   constructor(transport) {
     this.transport = transport;
@@ -362,10 +380,11 @@ export class Genspark {
       models: provider.models,
       fastModel: pickFastModel(provider.models),
       textModel: pickTextModel(provider.models, fallback),
+      defaultModel: fallback,
     };
   }
   async text(task, payload, key, setting, onDelta) {
-    const { base, models, fastModel, textModel } = await this.textCatalog(key);
+    const { base, models, fastModel, textModel, defaultModel } = await this.textCatalog(key);
     const { mode, systemInstructions, responseSchema, ...userPayload } = payload || {};
     // AIチャット・圧縮・概要抽出/分類は軽量モデルを優先し、模擬プレスと評価は設定または最安・軽量モデルを使う。
     const chatMode = mode === 'facilitation' || mode === 'compact';
@@ -391,21 +410,36 @@ export class Genspark {
               ? `${systemInstructions}\n次のresponseSchemaに厳密に従うJSONのみを出力してください：\n${JSON.stringify(responseSchema)}`
               : `日本語で回答し、次の形式のJSONのみを出力してください：${schemas[task]}`;
     const wantStream = typeof onDelta === 'function' && (task === 'pressRelease' || mode === 'facilitation');
-    const r = await this.transport(`${base.href.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(180000),
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: instruction },
-          { role: 'user', content: JSON.stringify(userPayload) },
-        ],
-        stream: wantStream,
-      }),
-    });
-    requireThat(r.ok, 'Gensparkの文章生成に失敗しました', 502);
+    // The catalog can list a model the proxy then refuses. Such a refusal costs nothing, so
+    // the request is made again with the next model (and without streaming) before giving up.
+    const others = [defaultModel, textModel, fastModel].filter(
+      (id, i, all) => id && id !== model && Object.hasOwn(models, id) && all.indexOf(id) === i,
+    );
+    const attempts = [
+      { model, stream: wantStream },
+      ...(wantStream ? [{ model, stream: false }] : []),
+      ...others.map((id) => ({ model: id, stream: wantStream })),
+    ];
+    let r, used;
+    for (used of attempts) {
+      r = await this.transport(`${base.href.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(180000),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: used.model,
+          messages: [
+            { role: 'system', content: instruction },
+            { role: 'user', content: JSON.stringify(userPayload) },
+          ],
+          stream: used.stream,
+        }),
+      });
+      // A refused key, an empty balance or too many requests: another model would not help.
+      if (r.ok || [401, 402, 403, 429].includes(r.status)) break;
+    }
+    if (!r.ok) throw new Fault(502, await textFailure(r, used.model, key));
     let content = '';
     const contentType = r.headers?.get?.('content-type') || '';
     if (wantStream && contentType.includes('text/event-stream') && r.body?.getReader) {

@@ -637,3 +637,47 @@ test('Gensparkアカウント切替: /meから接続メールを取得し、再�
   assert.equal(done.credit.total, 800);
   assert.doesNotMatch(JSON.stringify(done), /gsk_new_account_key_only/);
 });
+
+test('Genspark文章生成: 拒否されたら別のモデルで作り直し、全部だめなら理由を表示する', async () => {
+  const { Genspark } = await import('../server/genspark.js');
+  const used = [];
+  let answer;
+  const g = new Genspark(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    used.push(body.model);
+    return answer(body.model);
+  });
+  g.textCatalog = async () => ({
+    base: new URL('https://www.genspark.ai/api/llm_proxy/v1'),
+    models: { 'x-flash-lite': {}, 'y-standard': {} },
+    fastModel: 'x-flash-lite',
+    textModel: 'y-standard',
+    defaultModel: 'y-standard',
+  });
+  const refuse = (status, message) => ({
+    ok: false,
+    status,
+    text: async () => JSON.stringify({ error: { message } }),
+  });
+  const good = {
+    ok: true,
+    headers: new Map(),
+    text: async () => JSON.stringify({ choices: [{ message: { content: '{"bubble_text":"はい"}' } }] }),
+  };
+  const chat = { mode: 'facilitation', systemInstructions: 'x', responseSchema: {} };
+  answer = (model) => (model === 'x-flash-lite' ? refuse(400, 'model is not available') : good);
+  assert.deepEqual(await g.text('questions', chat, 'gsk-test-secret', {}), { bubble_text: 'はい' });
+  assert.deepEqual(used, ['x-flash-lite', 'y-standard']);
+  // Every model refused: status, model and Genspark's own words are shown, never the key.
+  answer = () => refuse(500, 'upstream error for gsk-test-secret');
+  await assert.rejects(g.text('questions', chat, 'gsk-test-secret', {}), (e) => {
+    assert.match(e.message, /失敗しました（500）.*モデル：y-standard／理由：upstream error/);
+    assert.doesNotMatch(e.message, /test-secret/);
+    return true;
+  });
+  // A refused key is not tried again with another model.
+  used.length = 0;
+  answer = () => refuse(401, 'invalid key');
+  await assert.rejects(g.text('questions', chat, 'gsk-test-secret', {}), /（401）.*接続し直してください/);
+  assert.equal(used.length, 1);
+});
