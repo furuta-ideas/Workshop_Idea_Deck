@@ -708,3 +708,31 @@ test('Genspark文章生成: 月のAPI利用枠を使い切ったときは、リ�
     return true;
   });
 });
+
+test('falls back to Genspark credits when the API allowance is used up', async () => {
+  const { Genspark } = await import('../server/genspark.js');
+  const sent = [];
+  let agent = [
+    { version: 1, project_id: 'p' },
+    { version: 1, delta: '{"keywords":' },
+    { version: 1, delta: '"見守り"}' },
+    { version: 1, status: 'ok', data: { result_content: { last_message: ['{"keywords":"見守り"}'] } } },
+  ];
+  const g = new Genspark(async (url, init) => {
+    sent.push(String(url));
+    if (String(url).includes('/agent_ask'))
+      return { ok: true, status: 200, text: async () => agent.map((x) => JSON.stringify(x)).join('\n') };
+    return { ok: false, status: 402, text: async () => '{"error":{"message":"API usage is used up"}}' };
+  });
+  g.textCatalog = async () => ({
+    base: new URL('https://www.genspark.ai/api/llm_proxy/v1'),
+    models: { a: {} },
+    fastModel: 'a',
+    textModel: 'a',
+    defaultModel: 'a',
+  });
+  assert.deepEqual(await g.text('keywords', {}, 'gsk_test', {}), { keywords: '見守り' });
+  assert.equal(sent.filter((u) => u.includes('/agent_ask')).length, 1);
+  agent = [{ version: 1, status: 'error', code: 'TOOL_NOT_IN_KEY_SCOPES' }];
+  await assert.rejects(g.text('keywords', {}, 'gsk_test', {}), /create_task を追加/);
+});

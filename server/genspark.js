@@ -205,6 +205,14 @@ async function textFailure(r, model, key) {
           : '';
   return `Gensparkの文章生成に失敗しました（${r.status}）${hint}［モデル：${model}${reason ? `／理由：${reason}` : ''}］`;
 }
+// The answer's text is spent from Genspark credits instead of the plan's API allowance:
+// one message to the general agent (agent_ask). It needs the key's 'create_task' scope.
+function agentFailure(status, final) {
+  if (final?.code === 'TOOL_NOT_IN_KEY_SCOPES')
+    return 'Gensparkの「Settings → API keys → Manage scopes」で、接続中のキーに create_task を追加すると、クレジットを使って続けられます。';
+  const why = String(final?.message || '').slice(0, 200);
+  return `クレジットを使う方法でも生成できませんでした（${status}${why ? '：' + why : ''}）。二重の消費を避けるため、自動再送は行いません。`;
+}
 export class Genspark {
   constructor(transport) {
     this.transport = transport;
@@ -389,6 +397,37 @@ export class Genspark {
       defaultModel: fallback,
     };
   }
+  async agentText(message, key, emit) {
+    const r = await this.send('agent_ask', key, { message, task_type: 'super_agent' }, 180000);
+    let pending = '',
+      final;
+    const read = (line) => {
+      try {
+        const item = JSON.parse(line);
+        if (item.status) final = item;
+        else if (typeof item.delta === 'string') emit?.(item.delta);
+      } catch {}
+    };
+    if (r.body?.getReader) {
+      const reader = r.body.getReader(),
+        decoder = new TextDecoder('utf-8');
+      let size = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value) {
+          size += value.length;
+          requireThat(size < 4 * 1024 * 1024, '文章生成の応答が大きすぎます', 502);
+          pending += decoder.decode(value, { stream: !done });
+        }
+        const lines = pending.split('\n');
+        pending = done ? '' : lines.pop() || '';
+        lines.forEach(read);
+        if (done) break;
+      }
+    } else (await r.text()).split('\n').forEach(read);
+    if (!r.ok || final?.status !== 'ok') throw new Fault(502, agentFailure(r.status, final));
+    return [final.data?.result_content?.last_message].flat().filter((x) => typeof x === 'string').join('');
+  }
   async text(task, payload, key, setting, onDelta) {
     const { base, models, fastModel, textModel, defaultModel } = await this.textCatalog(key);
     const { mode, systemInstructions, responseSchema, ...userPayload } = payload || {};
@@ -445,12 +484,25 @@ export class Genspark {
       // A refused key, an empty balance or too many requests: another model would not help.
       if (r.ok || [401, 402, 403, 429].includes(r.status)) break;
     }
-    if (!r.ok) throw new Fault(502, await textFailure(r, used.model, key));
     let content = '';
+    const emit =
+      wantStream && mode === 'facilitation' ? createJsonFieldStreamer('bubble_text', onDelta) : wantStream ? onDelta : null;
     const contentType = r.headers?.get?.('content-type') || '';
-    if (wantStream && contentType.includes('text/event-stream') && r.body?.getReader) {
-      const emit =
-        mode === 'facilitation' ? createJsonFieldStreamer('bubble_text', onDelta) : onDelta;
+    if (!r.ok) {
+      const failure = await textFailure(r, used.model, key);
+      // Only an exhausted allowance (402) moves to credits: that request cost nothing.
+      if (r.status !== 402) throw new Fault(502, failure);
+      try {
+        content = await this.agentText(
+          `${instruction}\n道具や検索は使わず、ファイルも作らず、指定された形式の本文だけを返信してください。\n\n入力：${JSON.stringify(userPayload)}`,
+          key,
+          emit,
+        );
+      } catch (e) {
+        throw new Fault(502, `${failure} ${e instanceof Fault ? e.message : 'クレジットを使う方法の接続にも失敗しました。'}`);
+      }
+      requireThat(content.length < 200000, '文章生成の応答が大きすぎます', 502);
+    } else if (wantStream && contentType.includes('text/event-stream') && r.body?.getReader) {
       const reader = r.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let pending = '';
