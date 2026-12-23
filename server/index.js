@@ -15,7 +15,14 @@ import { captureMap, recordMapUndo } from './map-history.js';
 import { audioType } from './audio.js';
 import { Join } from './join.js';
 import { ideaById, ideaImageKey, markIdeaDraft, saveIdea } from './ideas.js';
-import { pictureLine, pictureMark, talkImageKey, withoutPictures } from './record.js';
+import { pictureLine, pictureMark, pictures, talkImageKey, withoutPictures } from './record.js';
+import {
+  conversationMark,
+  conversationOnly,
+  pressEnd,
+  refinementPolicy,
+  splitConversation,
+} from './refine.js';
 import { chatImagePrompt, generationPolicy } from './generation-prompts.js';
 import { evaluationResult } from './evaluation.js';
 import {
@@ -1046,6 +1053,35 @@ export function createApp(config = configuration(), overrides = {}) {
         json(res, view(ws, user));
         return;
       }
+      // The pictures pasted into ① (newest four), each read once and remembered as words.
+      const pictureNotes = async (team, warnings) => {
+        const found = pictures(team.discussion.transcript)
+          .filter((p) => p.kind !== 'ペーパープロト')
+          .slice(-4)
+          .map((p) => ({ ...p, picture: store.get('kv', talkImageKey(wsId, team.id, p.id)) }))
+          .filter((p) => p.picture?.base64);
+        if (!found.length || ai.settings().provider !== 'genspark-gsk' || !ai.gskKey())
+          return { notes: [], found };
+        const notes = await Promise.all(
+          found.map(async (p) => {
+            const noteKey = `talk-image-note:${wsId}:${team.id}:${p.id}`;
+            let note = store.get('kv', noteKey)?.text;
+            if (!note)
+              try {
+                note = await ai.genspark.describeImage(ai.gskKey(), p.picture);
+                store.put('kv', noteKey, { text: note });
+              } catch (e) {
+                warnings.add(
+                  /scope/i.test(e?.message)
+                    ? '画像の内容は反映できませんでした（Gensparkのキーに understand_images の権限を追加してください）'
+                    : '一部の画像の内容は反映できませんでした',
+                );
+              }
+            return note ? `${p.kind}：${note}` : '';
+          }),
+        );
+        return { notes: notes.filter(Boolean), found };
+      };
       const compactVoice = (transcript, max) => {
         const raw = withoutPictures(transcript);
         const chars = [...raw];
@@ -1151,7 +1187,7 @@ export function createApp(config = configuration(), overrides = {}) {
           requireThat(team.discussion.pressRelease, '原稿が返りませんでした', 502);
           addToRecord(
             team,
-            `【模擬プレスリリース｜${deckLabel(team)}】\n${team.discussion.pressRelease}`,
+            `【模擬プレスリリース｜${deckLabel(team)}】\n${team.discussion.pressRelease}\n${pressEnd}`,
           );
         } else if (p.task === 'keywords') team.discussion.keywords = text(r.keywords, 500);
         else if (p.task === 'classify') {
@@ -1295,8 +1331,46 @@ export function createApp(config = configuration(), overrides = {}) {
         );
         if (busy) generating.add(busy);
         if (body.stream === true && body.task === 'pressRelease') sse = createSSE(res);
+        const refining =
+          ['summarize', 'pressRelease', 'image'].includes(body.task) &&
+          !(body.task === 'image' && ['graphic', 'chat'].includes(body.kind));
+        const warnings = new Set();
+        let mark = '';
         let result;
         try {
+          if (refining) {
+            // Only what people said, so that generated drafts do not push the talk out.
+            const talk = conversationOnly(team.discussion.transcript);
+            mark = conversationMark(talk);
+            const limit = body.task === 'image' ? 3000 : body.task === 'summarize' ? 12000 : null;
+            const max = limit || (input.企画内容.headline || input.企画内容.what ? 6000 : 10000);
+            const split = splitConversation(talk, team.discussion.aiMarks?.[body.task]);
+            if (split?.after) {
+              const fresh = [...split.after].slice(-max).join('');
+              const room = Math.max(0, max - [...fresh].length);
+              input.音声ログ = room ? compactVoice(split.before, room) : '';
+              input['前回の作成以降の新しい会話'] = fresh;
+            } else input.音声ログ = compactVoice(talk, max);
+            input.作成方針 = [input.作成方針, refinementPolicy].filter(Boolean).join('');
+            if (body.task === 'pressRelease' && team.discussion.pressRelease?.trim())
+              input['前回の模擬プレスリリース'] = team.discussion.pressRelease.trim();
+            const { notes, found } = await pictureNotes(team, warnings);
+            if (notes.length) input['画像の内容'] = notes.join('\n');
+            if (body.task === 'image') {
+              // The last prototype is the base; the team's newest pictures come with it.
+              const references = [
+                ...(team.image?.base64 ? [{ mime: 'image/png', base64: team.image.base64 }] : []),
+                ...found.slice(-3).map((p) => p.picture),
+              ];
+              if (references.length) {
+                input['参考画像'] = references;
+                input['参考画像の説明'] = team.image?.base64
+                  ? '1枚目は前回のペーパープロトです。これを土台に改良します。2枚目以降はチームが貼った画像です。'
+                  : '添付の画像はチームが貼った画像です。内容を参考にします。';
+                input.warnings = warnings;
+              }
+            }
+          }
           result = await ai.run(
             body.task,
             input,
@@ -1309,7 +1383,12 @@ export function createApp(config = configuration(), overrides = {}) {
         }
         ws = store.get('workshops', wsId);
         access(store, ws, user, true);
-        teamFor(ws, user, body.teamId);
+        const done = teamFor(ws, user, body.teamId);
+        if (refining && mark) {
+          done.discussion.aiMarks = { ...done.discussion.aiMarks, [body.task]: mark };
+          store.put('workshops', ws.id, ws);
+        }
+        const notice = [...warnings].join('。');
         const taskKind =
           body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : undefined;
         const canDirectApply =
@@ -1331,6 +1410,7 @@ export function createApp(config = configuration(), overrides = {}) {
             result: body.task === 'image' ? {} : result,
             workshop: view(applied.ws, user),
             ...(applied.added ? { addedPicture: applied.added } : {}),
+            ...(notice ? { notice } : {}),
           };
           if (sse?.active()) sse.done(payload);
           else json(res, payload);
@@ -1351,7 +1431,7 @@ export function createApp(config = configuration(), overrides = {}) {
           result,
           expires: Date.now() + 600000,
         });
-        const payload = { proposal, applied: false, task: body.task, result };
+        const payload = { proposal, applied: false, task: body.task, result, ...(notice ? { notice } : {}) };
         if (sse?.active()) sse.done(payload);
         else json(res, payload);
         return;

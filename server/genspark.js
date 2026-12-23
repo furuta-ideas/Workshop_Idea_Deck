@@ -169,6 +169,10 @@ export function formatImagePayload(payload) {
   push('マインドマップ', payload['マインドマップ']);
   push('ディスカッションの記録', payload['ディスカッションの記録']);
   push('音声ログ', payload['音声ログ']);
+  push('前回の作成以降の新しい会話', payload['前回の作成以降の新しい会話']);
+  push('画像の内容', payload['画像の内容']);
+  push('参考画像の説明', payload['参考画像の説明']);
+  push('作成方針', payload['作成方針']);
   return lines.length ? lines.join('\n') : JSON.stringify(payload);
 }
 // Readable detail from a Genspark error body, without echoing anything long.
@@ -397,6 +401,55 @@ export class Genspark {
       defaultModel: fallback,
     };
   }
+  // Put a picture in the account's own file store, so that Genspark's tools can read it.
+  async uploadImage(key, { mime = 'image/png', base64 }) {
+    const made = await this.request(
+      'file/upload_url',
+      key,
+      { content_type: mime, name: `workshop.${mime.split('/')[1] || 'png'}` },
+      { timeout: 30000 },
+    );
+    const { upload_url: target, file_wrapper_url: file } = made?.data || made || {};
+    const url = typeof target === 'string' ? new URL(target) : null;
+    requireThat(
+      url?.protocol === 'https:' && url.hostname.endsWith('.blob.core.windows.net') && typeof file === 'string',
+      '画像を送れませんでした',
+      502,
+    );
+    const r = await this.transport(url.href, {
+      method: 'PUT',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(60000),
+      headers: { 'Content-Type': mime, 'x-ms-blob-type': 'BlockBlob' },
+      body: Buffer.from(base64, 'base64'),
+    });
+    requireThat(r.ok, `画像を送れませんでした（${r.status}）`, 502);
+    return file;
+  }
+  // What a picture shows, in words (Genspark's understand_images tool).
+  async describeImage(key, picture) {
+    const data = await this.request(
+      'understand_images',
+      key,
+      {
+        image_urls: [await this.uploadImage(key, picture)],
+        instruction:
+          'ワークショップで貼られた画像です。書かれている文字と、描かれている内容・アイデアの要点を、日本語400字以内で説明してください。',
+      },
+      { ndjson: true, timeout: 90000 },
+    );
+    const found = [];
+    const walk = (v, depth) => {
+      if (typeof v === 'string') {
+        if (!/^(https?:|\/api\/|data:)/.test(v)) found.push(v.trim());
+      } else if (v && typeof v === 'object' && depth < 6)
+        Object.values(v).forEach((x) => walk(x, depth + 1));
+    };
+    walk(data, 0);
+    const text = found.sort((a, b) => b.length - a.length)[0] || '';
+    requireThat(text, '画像の内容を読み取れませんでした', 502);
+    return [...text].slice(0, 600).join('');
+  }
   async agentText(message, key, emit) {
     const r = await this.send('agent_ask', key, { message, task_type: 'super_agent' }, 180000);
     let pending = '',
@@ -622,6 +675,13 @@ export class Genspark {
           `Gensparkでは画像モデル「${model}」を現在使えません。開発者に画像モデルの変更を依頼してください（利用可能：${schema.models.filter((m) => m.includes('gpt-image')).join('、') || schema.models.slice(0, 8).join('、')}）`,
           400,
         );
+      const references = [];
+      for (const picture of payload['参考画像'] || [])
+        try {
+          references.push(await this.uploadImage(key, picture));
+        } catch {
+          payload.warnings?.add('一部の画像は参考にできませんでした');
+        }
       const data = await this.request(
         'image_generation',
         key,
@@ -629,6 +689,7 @@ export class Genspark {
           query: `${setting.imagePrompt}\n\n企画内容：\n${formatImagePayload(payload)}\n出力形式はPNG画像。`,
           model,
           aspect_ratio: '16:9',
+          ...(references.length ? { image_urls: references } : {}),
           image_size:
             highQuality && premiumImage.test(model)
               ? !schema?.sizes.length || schema.sizes.includes('2k')

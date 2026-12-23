@@ -1517,6 +1517,20 @@ test('HTTP: 1往復保存（apply:true）とSSEストリーミング・モデル
   assert.match(sseText, /event: delta[\s\S]*速い未来/);
   assert.match(sseText, /event: done[\s\S]*"applied":true/);
   assert.match(f.app.store.get('workshops', ws.id).teams[teamId].discussion.pressRelease, /速い未来/);
+
+  // Making it again: the new talk is told apart, and the earlier draft is the base.
+  let seen;
+  f.app.ai.run = async (task, input) => ((seen = input), { text: '磨いた原稿' });
+  const say = (words) => f.req(`/api/workshops/${ws.id}/transcript`, { teamId, text: words }, admin);
+  await say('通知は朝だけでよい。');
+  await f.req(`/api/workshops/${ws.id}/ai`, { task: 'pressRelease', teamId, apply: true }, admin);
+  assert.match(seen.音声ログ + (seen['前回の作成以降の新しい会話'] || ''), /通知は朝だけ/);
+  assert.doesNotMatch(seen.音声ログ, /速い未来|模擬プレス/);
+  assert.match(seen['前回の模擬プレスリリース'], /速い未来/);
+  await say('地域の店も参加する。');
+  await f.req(`/api/workshops/${ws.id}/ai`, { task: 'pressRelease', teamId, apply: true }, admin);
+  assert.equal(seen['前回の作成以降の新しい会話'], '地域の店も参加する。');
+  assert.match(seen.作成方針, /土台/);
 });
 
 test('HTTP: 接続中Gensparkメールアドレスは管理者/api/meだけに返し、一般参加者には出さない', async (t) => {

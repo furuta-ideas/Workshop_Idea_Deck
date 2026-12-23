@@ -3362,13 +3362,15 @@ async function runAI(task, extra = {}) {
     toast(`アイデアを評価しました（${team().discussion.assessment?.total ?? '-'}点 / 100点）`);
     return;
   }
+  // What could not be taken in (a picture, say) is said after the result.
+  const noted = (message) => toast(p.notice ? `${message}。${p.notice}` : message);
   if (task === 'summarize' || task === 'pressRelease') {
     const label = task === 'summarize' ? 'アイデアの概要' : '模擬プレス';
     if (!(await applyResult()))
-      return toast(`${origin.teamName}の${label}を作成して保存しました`);
+      return noted(`${origin.teamName}の${label}を作成して保存しました`);
     if (task === 'pressRelease') pressEditOpen = false;
     showOverview(task === 'pressRelease' ? '#press-panel' : '[data-fold="overview"]');
-    toast(
+    noted(
       task === 'summarize'
         ? 'アイデアの概要を書き出しました。自由に書き直してください'
         : '模擬プレスを作成しました。①のディスカッションの記録の末尾にも追加しました',
@@ -3397,9 +3399,9 @@ async function runAI(task, extra = {}) {
         converted = { pngBase64: await pngFromImage(img) };
       }
       if (!(await applyResult(converted)))
-        return toast(`${origin.teamName}のペーパープロトタイプを作成して保存しました`);
+        return noted(`${origin.teamName}のペーパープロトタイプを作成して保存しました`);
       showOverview('#proto-figure');
-      toast(
+      noted(
         'ペーパープロトタイプを作成しました。①のディスカッションの記録の末尾と、④の一覧にも追加しました',
       );
       return;
