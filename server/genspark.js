@@ -189,6 +189,12 @@ async function textFailure(r, model, key) {
     reason = detail(raw) || (raw.trim().startsWith('<') ? '' : raw.trim().slice(0, 200));
   } catch {}
   reason = reason.replaceAll(key, '***');
+  // The plan's monthly API allowance is used up: say when it comes back, in Japan time.
+  if (r.status === 402 && /API usage is used up|budget.?exhausted/i.test(reason)) {
+    const day = /resets (\d{4})-(\d{2})-(\d{2})/.exec(reason);
+    const when = day ? `${day[1]}年${Number(day[2])}月${Number(day[3])}日の午前9時ごろにリセットされます。` : '';
+    return `Gensparkの今月分のAPI利用枠を使い切りました（402）。${when}すぐに使うには、Gensparkで従量課金（Pay-as-you-go）を有効にするか、利用枠のある別のアカウントに設定画面から接続し直してください。`;
+  }
   const hint =
     r.status === 401
       ? '設定画面の「Gensparkにブラウザーで接続」から接続し直してください。'

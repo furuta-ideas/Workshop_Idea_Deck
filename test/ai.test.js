@@ -681,3 +681,30 @@ test('Genspark文章生成: 拒否されたら別のモデルで作り直し、�
   await assert.rejects(g.text('questions', chat, 'gsk-test-secret', {}), /（401）.*接続し直してください/);
   assert.equal(used.length, 1);
 });
+
+test('Genspark文章生成: 月のAPI利用枠を使い切ったときは、リセット日と対処を日本語で表示する', async () => {
+  const { Genspark } = await import('../server/genspark.js');
+  const g = new Genspark(async () => ({
+    ok: false,
+    status: 402,
+    text: async () =>
+      JSON.stringify({
+        error: {
+          message:
+            "Your plan's monthly included API usage is used up · resets 2027-01-18 00:00 UTC. Enable pay-as-you-go to keep going.",
+        },
+      }),
+  }));
+  g.textCatalog = async () => ({
+    base: new URL('https://www.genspark.ai/api/llm_proxy/v1'),
+    models: { a: {} },
+    fastModel: 'a',
+    textModel: 'a',
+    defaultModel: 'a',
+  });
+  await assert.rejects(g.text('keywords', {}, 'gsk-test', {}), (e) => {
+    assert.match(e.message, /API利用枠を使い切りました（402）。2027年1月18日の午前9時ごろにリセット/);
+    assert.doesNotMatch(e.message, /Your plan/);
+    return true;
+  });
+});
