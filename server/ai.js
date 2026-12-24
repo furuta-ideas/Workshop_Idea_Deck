@@ -24,6 +24,7 @@ export const tasks = [
   'keywords',
   'pressRelease',
   'image',
+  'tidy',
 ];
 // Find the remaining credit balance in Genspark's /me answer. The field name is not
 // documented, so prefer a numeric "credit…" field that reads like a balance.

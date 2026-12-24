@@ -121,7 +121,8 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
         .join('\n');
       ws.revision++;
       data = { ...view(ws, admin), addedPicture: { id: pictureId, kind: '画像' } };
-    } else if (path.endsWith('/members')) {
+    } else if (path.includes('/talk-image?')) data = { text: state.tidyText };
+    else if (path.endsWith('/members')) {
       const body = JSON.parse(options.body);
       ws.members[body.email] = { ...ws.members[body.email], role: body.role };
       ws.revision++;
@@ -2912,4 +2913,54 @@ test('DOM: ①ワイガヤの会話や画像をAIチャットに引用し、チ�
   assert.equal(f.doc.querySelectorAll('.chat-attach-chip').length, 0);
   assert.ok(f.doc.querySelector('.chat-message.chat-user .chat-user-extras'));
   assert.match(f.doc.querySelector('.chat-message.chat-assistant').textContent, /引用と画像を確認しました/);
+});
+
+test('DOM: 「会話の整理」は結果を①の記録の末尾とAIチャットに表示し、キーワードを目立たせる', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['tidy'] }],
+    model: '',
+  };
+  const f = await setup(t, '管理者', undefined, { ai });
+  const text = '受付の**待ち時間**が長いです。\n\n・予約できる\n・<b>通知</b>が届く';
+  f.team.discussion.transcript = 'うけつけのまちじかん\n〔会話の整理:aaaa1111bbbb2222〕';
+  f.ws.revision++;
+  f.state.tidyText = '前に整理した**内容**';
+  await f.state.poll();
+  click(f, '[data-tab="0"]');
+  await settle();
+  // An earlier one is read and drawn in the record.
+  assert.equal(f.doc.querySelector('#record .record-tidy strong.keyword').textContent, '内容');
+  f.state.aiResponse = {
+    applied: true,
+    result: { text },
+    workshop: {
+      ...f.ws,
+      revision: f.ws.revision + 1,
+      teams: {
+        ...f.ws.teams,
+        [f.team.id]: {
+          ...f.team,
+          discussion: {
+            ...f.team.discussion,
+            transcript: f.team.discussion.transcript + '\n〔会話の整理:cccc3333dddd4444〕',
+          },
+        },
+      },
+    },
+    addedPicture: { id: 'cccc3333dddd4444', kind: '会話の整理' },
+  };
+  click(f, '#next-advice');
+  click(f, '#chat-tidy');
+  await settle();
+  await settle();
+  assert.equal(f.calls.filter((c) => String(c.path).endsWith('/ai')).at(-1).body.task, 'tidy');
+  for (const box of [
+    f.doc.querySelector('#record [data-tidy="cccc3333dddd4444"]'),
+    f.doc.querySelector('#chat-pane .chat-assistant .tidy-body'),
+  ]) {
+    assert.equal(box.querySelector('strong.keyword').textContent, '待ち時間');
+    assert.equal(box.querySelectorAll('li').length, 2);
+    assert.equal(box.querySelector('b'), null);
+  }
 });

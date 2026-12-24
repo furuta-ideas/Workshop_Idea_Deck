@@ -1,8 +1,8 @@
 // ① ディスカッションの記録: text, with pictures in between. A picture is a line of its own in
 // the record, e.g. 〔グラレコ:3f9a…〕. The picture itself is stored apart (talkImageKey), so
 // the record stays small and people can delete a picture by deleting its line.
-export const pictureKinds = ['画像', 'グラレコ', 'AI画像', 'ペーパープロト'];
-export const pictureLine = /^〔(画像|グラレコ|AI画像|ペーパープロト):([a-f0-9]{8,64})〕$/;
+export const pictureKinds = ['画像', 'グラレコ', 'AI画像', 'ペーパープロト', '会話の整理'];
+export const pictureLine = /^〔(画像|グラレコ|AI画像|ペーパープロト|会話の整理):([a-f0-9]{8,64})〕$/;
 export const pictureMark = (kind, id) => `〔${kind}:${id}〕`;
 export const talkImageKey = (wsId, teamId, id) => `talk-image:${wsId}:${teamId}:${id}`;
 export function pictures(text) {

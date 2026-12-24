@@ -23,6 +23,7 @@ import {
   refinementPolicy,
   splitConversation,
 } from './refine.js';
+import { tidyChunks, tidyKind, tidyLimit } from './tidy.js';
 import { chatImagePrompt, generationPolicy } from './generation-prompts.js';
 import { evaluationResult } from './evaluation.js';
 import {
@@ -272,6 +273,7 @@ export function createApp(config = configuration(), overrides = {}) {
     summarize: 'たたき台',
     evaluate: 'アイデアの評価',
     pressRelease: '模擬プレス',
+    tidy: '会話の整理',
   };
   // The QR code as an SVG picture, drawn from the code's own squares. (The library's PNG
   // output needs Node's zlib streams, which a Cloudflare Worker does not have.)
@@ -963,6 +965,8 @@ export function createApp(config = configuration(), overrides = {}) {
         const image =
           store.get('kv', talkImageKey(ws.id, url.searchParams.get('team'), pictureId)) ||
           store.get('kv', ideaImageKey(ws.id, pictureId));
+        // 「会話の整理」 is kept like a picture of the record, as words.
+        if (typeof image?.text === 'string') return json(res, { text: image.text });
         requireThat(image?.base64, '画像がありません', 404);
         sendPicture(res, url, image.mime || 'image/png', image.base64);
         return;
@@ -1123,7 +1127,7 @@ export function createApp(config = configuration(), overrides = {}) {
       // The pictures pasted into ① (newest four), each read once and remembered as words.
       const pictureNotes = async (team, warnings) => {
         const found = pictures(team.discussion.transcript)
-          .filter((p) => p.kind !== 'ペーパープロト')
+          .filter((p) => p.kind !== 'ペーパープロト' && p.kind !== tidyKind)
           .slice(-4)
           .map((p) => ({ ...p, picture: store.get('kv', talkImageKey(wsId, team.id, p.id)) }))
           .filter((p) => p.picture?.base64);
@@ -1215,6 +1219,12 @@ export function createApp(config = configuration(), overrides = {}) {
           }
           added = { id: idea.image.key, kind: 'ペーパープロト' };
           addToRecord(team, pictureMark(added.kind, added.id));
+        } else if (p.task === 'tidy') {
+          const words = [...String(r.text || '').trim()].slice(0, 60000).join('');
+          requireThat(words, '整理した文章が返りませんでした', 502);
+          added = { id: hash(`${words.length}:${id()}`).slice(0, 32), kind: tidyKind };
+          store.put('kv', talkImageKey(currentWs.id, team.id, added.id), { text: words });
+          addToRecord(team, pictureMark(added.kind, added.id));
         } else if (p.task === 'transcribe') {
           if (p.destination === 'map') {
             requireThat(team.nodes.length < 500, '項目は500件以内です');
@@ -1284,7 +1294,7 @@ export function createApp(config = configuration(), overrides = {}) {
           currentWs = notion.content.schedule(currentWs, p.teamId, 'image');
         else if (
           currentWs.notion &&
-          (['summarize', 'pressRelease', 'keywords', 'evaluate'].includes(p.task) ||
+          (['summarize', 'pressRelease', 'keywords', 'evaluate', 'tidy'].includes(p.task) ||
             (p.task === 'transcribe' && p.destination !== 'map'))
         )
           currentWs = notion.content.schedule(
@@ -1388,6 +1398,16 @@ export function createApp(config = configuration(), overrides = {}) {
           );
           input = { audio: body.audio, mimeType: body.mimeType };
         }
+        // 会話の整理: everything that was said, without pictures and generated drafts.
+        let talkChunks = null;
+        const warnings = new Set();
+        if (body.task === 'tidy') {
+          const talk = [...conversationOnly(team.discussion.transcript).trim()];
+          requireThat(talk.length, '整理する会話がまだありません');
+          if (talk.length > tidyLimit)
+            warnings.add(`記録が長いため、新しい方の${tidyLimit}文字を整理しました`);
+          talkChunks = tidyChunks(talk.slice(-tidyLimit).join(''));
+        }
         const kind =
           body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : body.task;
         const busy = generationNames[kind] && `${wsId}:${body.teamId}:${kind}`;
@@ -1401,7 +1421,6 @@ export function createApp(config = configuration(), overrides = {}) {
         const refining =
           ['summarize', 'pressRelease', 'image'].includes(body.task) &&
           !(body.task === 'image' && ['graphic', 'chat'].includes(body.kind));
-        const warnings = new Set();
         let mark = '';
         let result;
         try {
@@ -1438,13 +1457,28 @@ export function createApp(config = configuration(), overrides = {}) {
               }
             }
           }
-          result = await ai.run(
-            body.task,
-            input,
-            user.email,
-            overrides,
-            sse ? (chunk) => sse.delta(chunk) : undefined,
-          );
+          if (talkChunks) {
+            // A few pieces at a time, kept in their order.
+            const parts = [];
+            for (let i = 0; i < talkChunks.length; i += 3)
+              parts.push(
+                ...(await Promise.all(
+                  talkChunks
+                    .slice(i, i + 3)
+                    .map((transcript) =>
+                      ai.run('tidy', { テーマ: team.rootText || ws.theme, transcript }, user.email),
+                    ),
+                )),
+              );
+            result = { text: parts.map((p) => String(p?.text || '').trim()).join('\n\n') };
+          } else
+            result = await ai.run(
+              body.task,
+              input,
+              user.email,
+              overrides,
+              sse ? (chunk) => sse.delta(chunk) : undefined,
+            );
         } finally {
           if (busy) generating.delete(busy);
         }
@@ -1460,7 +1494,7 @@ export function createApp(config = configuration(), overrides = {}) {
           body.task === 'image' && ['graphic', 'chat'].includes(body.kind) ? body.kind : undefined;
         const canDirectApply =
           body.apply === true &&
-          (['summarize', 'evaluate', 'pressRelease', 'keywords'].includes(body.task) ||
+          (['summarize', 'evaluate', 'pressRelease', 'keywords', 'tidy'].includes(body.task) ||
             (body.task === 'image' && typeof result?.pngBase64 === 'string'));
         if (canDirectApply) {
           const applied = await applyAiResult({

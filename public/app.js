@@ -77,7 +77,7 @@ const TAB = { talk: 0, map: 1, deck: 2, ideas: 3 };
 // The colour theme of each step (the style sheet numbers them from the mind map).
 const stepTone = () => (tab === TAB.talk ? 'w' : tab === TAB.ideas ? 3 : tab - 1);
 // A picture in the ① record is a line of its own (see server/record.js).
-const pictureLine = /^〔(画像|グラレコ|AI画像|ペーパープロト):([a-f0-9]{8,64})〕$/;
+const pictureLine = /^〔(画像|グラレコ|AI画像|ペーパープロト|会話の整理):([a-f0-9]{8,64})〕$/;
 const pictureMark = (kind, id) => `〔${kind}:${id}〕`;
 function recordParts(text) {
   const parts = [];
@@ -1332,10 +1332,16 @@ function quoteToAdviceChat(quote) {
   }
   renderAdviceChat(chat, true);
 }
-function openTalkQuotePicker(chat) {
+async function openTalkQuotePicker(chat) {
   const raw = ($('#transcript')?.value ?? team()?.discussion.transcript) || '';
   const parts = recordParts(raw).filter((p) => p.id || String(p.text || '').trim());
   if (!parts.length) throw Error('①「ワイガヤ」に引用できる会話や画像がまだありません');
+  // A tidied conversation is quoted as its words.
+  for (const p of parts)
+    if (p.kind === tidyKind) {
+      p.text = `【${tidyKind}】\n${await tidyQuote(p.id)}`;
+      delete p.id;
+    }
   const items = parts
     .map((p, i) =>
       p.id
@@ -1423,9 +1429,9 @@ function renderAdviceChat(chat, focus = true) {
         .join('')}</div>`
     : '';
   chatPane.innerHTML = `<section class="character-chat"><div class="chat-heading"><div class="character-picker">${characterAvatar(chat.character, busy ? 'thinking' : 'speaking', true)}<h2>AIチャット</h2></div><button id="chat-close" class="icon" aria-label="AIチャットを閉じる">×</button></div>
-    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button><button type="button" id="chat-quote-talk" class="quote-talk-button" title="①のディスカッションの記録（会話や画像）から選んで引用します"${disabled(!busy)}>❝ ワイガヤから引用</button></div>
+    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button><button type="button" id="chat-tidy" class="graphic-button" title="①の記録の会話を、誤字脱字を直し、句読点・改行・箇条書きで読みやすく整理して、記録の末尾に追加します（元の会話は変わりません）"${disabled(canMake && !busy)}>📝 会話の整理</button><button type="button" id="chat-quote-talk" class="quote-talk-button" title="①のディスカッションの記録（会話や画像）から選んで引用します"${disabled(!busy)}>❝ ワイガヤから引用</button></div>
     <p class="chat-context">${esc(chat.context.stage)} · ${esc(chat.context.team)}${aiAvailable('questions') ? '' : ' · Genspark 未接続'}</p>
-    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small>${userExtras(m, i)}<p>${esc(m.text)}</p>${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>画像の貼り付け（Ctrl＋V）や①ワイガヤの会話・画像の引用もできます。「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
+    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small>${userExtras(m, i)}<p>${esc(m.text)}</p>${m.tidy ? `<div class="tidy-body">${tidyHtml(m.tidy)}</div>` : ''}${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>画像の貼り付け（Ctrl＋V）や①ワイガヤの会話・画像の引用もできます。「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
     <p id="chat-error" class="error" role="alert">${esc(chat.error || '')}</p>
     <div class="quick-prompts" role="group" aria-label="よく使う相談">${(quickPrompts[chat.context.phase] || []).map(([id, label]) => `<button type="button" class="chip" data-quick="${id}"${disabled(!busy)}>${esc(label)}</button>`).join('')}</div>
     <form id="advice-chat-form">${pendingExtras}<label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="ご相談・ご依頼を入力（Ctrl＋Enterで送信／画像貼り付け Ctrl＋V 可）"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between chat-send-row"><div class="row chat-input-actions"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button type="button" id="chat-add-image" title="画像を添付します（貼り付け Ctrl＋V も可）"${disabled(!busy)}>＋ 画像</button><input type="file" id="chat-image-file" accept="image/*" hidden></div><button type="submit" id="chat-send" class="primary"${disabled(!busy)}>${busy ? '処理中…' : '送信 ↗'}</button></div></form></section>`;
@@ -1468,6 +1474,7 @@ function renderAdviceChat(chat, focus = true) {
   $('#chat-quote-talk').onclick = guarded(() => openTalkQuotePicker(chat));
   $('#chat-voice').onclick = guarded(() => chatVoice(chat));
   $('#chat-graphic').onclick = guarded(() => chatPicture(chat, 'graphic', 'グラレコを作成してください。'));
+  $('#chat-tidy').onclick = guarded(() => chatTidy(chat));
   $$('[data-chat-picture]', chatPane).forEach(
     (b) =>
       (b.onclick = () => {
@@ -1693,6 +1700,59 @@ async function chatPicture(chat, kind, question) {
     chat.error = err.message;
     chat.messages.pop();
     if (kind === 'chat') chat.draft = question;
+  } finally {
+    if (claimed) generationBusy = false;
+    chat.busy = false;
+    chat.busyLabel = '';
+    if (activeAdviceChat === chat && chatOpen) renderAdviceChat(chat);
+  }
+}
+// 「会話の整理」: rewrite what was said so it reads well, and put it at the end of the ① record.
+async function chatTidy(chat) {
+  if (chat.busy) return;
+  stopChatVoice();
+  chat.messages.push({ role: 'user', text: '会話を整理してください。' });
+  chat.busy = true;
+  chat.busyLabel = '会話を整理しています（長い記録は数分かかります）';
+  chat.error = '';
+  renderAdviceChat(chat, false);
+  const origin = chat.context;
+  let claimed = false;
+  try {
+    if (!aiAvailable('tidy'))
+      throw Error('AI接続が未設定です。管理者が設定画面の「Gensparkに再接続」から接続してください。');
+    if (generationBusy) throw Error('ほかの作成が終わってから、もう一度お試しください。');
+    generationBusy = claimed = true;
+    // What is being typed in the record is part of the material.
+    if (ws?.id === origin.wsId && teamId === origin.teamId) await saveTypedText();
+    const p = await api(`/api/workshops/${origin.wsId}/ai`, {
+      task: 'tidy',
+      teamId: origin.teamId,
+      apply: true,
+    });
+    tidyTexts.set(p.addedPicture.id, p.result.text);
+    if (ws?.id === origin.wsId) {
+      // Text being typed stays; the banner offers the newer record.
+      if (editing || inlineEdit) {
+        pending = p.workshop;
+        showPending();
+      } else {
+        ws = p.workshop;
+        renderKeeping();
+        const box = $('#record');
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    }
+    chat.messages.push({
+      role: 'assistant',
+      character: chat.character,
+      text: `会話を整理して、①「（発散）ワイガヤ」のディスカッションの記録の末尾に追加しました。${p.notice ? `${p.notice}。` : ''}`,
+      tidy: p.result.text,
+    });
+    chat.messages = chat.messages.slice(-30);
+  } catch (err) {
+    chat.error = err.message;
+    chat.messages.pop();
   } finally {
     if (claimed) generationBusy = false;
     chat.busy = false;
@@ -2024,7 +2084,7 @@ function talkView() {
 // them. The hidden #transcript holds the whole record (pictures as their lines); the fields
 // are drawn from it, and what is typed in them is written back to it.
 const recordHint =
-  '「録音開始」を押すと、停止するまで話した内容が文字になって、ここにたまっていきます。キーボードで入力・修正もできます。画像は、貼り付け（Ctrl＋V）か「＋ 画像を追加」で入れられます。AIチャットで作ったグラレコや画像、③で作った模擬プレス・ペーパープロトも、この記録の末尾に入ります。';
+  '「録音開始」を押すと、停止するまで話した内容が文字になって、ここにたまっていきます。キーボードで入力・修正もできます。画像は、貼り付け（Ctrl＋V）か「＋ 画像を追加」で入れられます。AIチャットで作ったグラレコや画像、会話の整理、③で作った模擬プレス・ペーパープロトも、この記録の末尾に入ります。';
 const talkImageUrl = (id, wsId = ws.id, team_ = teamId) =>
   `/api/workshops/${encodeURIComponent(wsId)}/talk-image?team=${encodeURIComponent(team_)}&image=${encodeURIComponent(id)}&v=${encodeURIComponent(id)}`;
 const pictureLabel = (kind) => (kind === '画像' ? '貼り付けた画像' : kind);
@@ -2045,7 +2105,9 @@ function renderRecord() {
   let n = 0;
   box.innerHTML = parts
     .map((p, i) =>
-      p.id
+      p.kind === tidyKind
+        ? `<figure class="record-picture record-tidy" data-picture="${p.id}" data-kind="${p.kind}"><figcaption><span>${tidyKind}</span><span class="record-picture-actions"><button type="button" class="text-button" data-quote-picture="${p.id}" title="この整理をAIチャットに引用します">💬 引用</button>${canEdit ? `<button type="button" class="text-button danger" data-remove-picture="${p.id}" aria-label="${tidyKind}を削除">削除</button>` : ''}</span></figcaption><div class="tidy-body" data-tidy="${p.id}">${tidyTexts.has(p.id) ? tidyHtml(tidyTexts.get(p.id)) : '<p class="muted">読み込んでいます…</p>'}</div></figure>`
+        : p.id
         ? `<figure class="record-picture" data-picture="${p.id}" data-kind="${p.kind}"><button type="button" class="image-open" data-show-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を拡大" title="クリックで拡大"><img src="${talkImageUrl(p.id)}" alt="${pictureLabel(p.kind)}" loading="lazy"></button><figcaption><span>${pictureLabel(p.kind)}</span><span class="record-picture-actions"><button type="button" class="text-button" data-quote-picture="${p.id}" title="この画像をAIチャットに引用します">💬 引用</button>${canEdit ? `<button type="button" class="text-button danger" data-remove-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を削除">削除</button>` : ''}</span></figcaption></figure>`
         : `<textarea id="record-text-${n++}" class="record-text" data-record-text rows="1" aria-label="記録の文章"${i === parts.length - 1 && parts.length === 1 && !p.text ? ` placeholder="${recordHint}"` : ''}${disabled(canEdit)}>${esc(p.text)}</textarea>`,
     )
@@ -2065,14 +2127,23 @@ function renderRecord() {
   );
   $$('[data-quote-picture]', box).forEach(
     (b) =>
-      (b.onclick = guarded(() =>
-        quoteToAdviceChat({
-          kind: 'image',
-          id: b.dataset.quotePicture,
-          pictureKind: b.closest('[data-kind]').dataset.kind,
-        }),
-      )),
+      (b.onclick = guarded(async () => {
+        const pictureKind = b.closest('[data-kind]').dataset.kind;
+        quoteToAdviceChat(
+          pictureKind === tidyKind
+            ? { kind: 'text', text: await tidyQuote(b.dataset.quotePicture) }
+            : { kind: 'image', id: b.dataset.quotePicture, pictureKind },
+        );
+      })),
   );
+  $$('[data-tidy]', box).forEach(async (el) => {
+    if (tidyTexts.has(el.dataset.tidy)) return;
+    try {
+      el.innerHTML = tidyHtml(await loadTidy(el.dataset.tidy));
+    } catch {
+      el.innerHTML = '<p class="muted">整理した文章を読み込めませんでした</p>';
+    }
+  });
   $$('[data-remove-picture]', box).forEach(
     (b) => (b.onclick = guarded(() => removeRecordPicture(b.dataset.removePicture))),
   );
@@ -2104,6 +2175,35 @@ function composeRecord() {
     } else if (el.dataset.picture) out.push(pictureMark(el.dataset.kind, el.dataset.picture));
   return out.join('\n');
 }
+// 「会話の整理」: kept beside the pictures, as words, and read once.
+const tidyKind = '会話の整理';
+const tidyTexts = new Map();
+async function loadTidy(id, wsId = ws.id, team_ = teamId) {
+  if (!tidyTexts.has(id)) tidyTexts.set(id, (await api(talkImageUrl(id, wsId, team_))).text);
+  return tidyTexts.get(id);
+}
+const tidyQuote = async (id) => [...(await loadTidy(id)).replace(/\*\*/g, '')].slice(0, 2000).join('');
+// Lines starting with ・ become a list, blank lines part the topics, **words** are keywords.
+function tidyHtml(text) {
+  const marked = (line) => esc(line).replace(/\*\*(.+?)\*\*/g, '<strong class="keyword">$1</strong>');
+  const out = [];
+  let items = [];
+  const flush = () => {
+    if (items.length) out.push(`<ul>${items.map((item) => `<li>${marked(item)}</li>`).join('')}</ul>`);
+    items = [];
+  };
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    const item = /^(?:・|•|[-*]\s)\s*(.*)$/.exec(line);
+    if (item) items.push(item[1]);
+    else {
+      flush();
+      out.push(line ? `<p>${marked(line)}</p>` : '<p class="tidy-gap" aria-hidden="true"></p>');
+    }
+  }
+  flush();
+  return out.join('');
+}
 function showRecordPicture(id, kind, wsId = ws.id, team_ = teamId) {
   const url = talkImageUrl(id, wsId, team_);
   openDialog(
@@ -2113,7 +2213,8 @@ function showRecordPicture(id, kind, wsId = ws.id, team_ = teamId) {
 async function removeRecordPicture(id) {
   const source = $('#transcript');
   if (!source || !editableTeam()) return;
-  if (!confirm('この画像を記録から削除しますか？')) return;
+  const what = recordParts(source.value).find((p) => p.id === id)?.kind === tidyKind ? tidyKind : '画像';
+  if (!confirm(`この${what}を記録から削除しますか？`)) return;
   const activeWs = ws.id,
     key = `${ws.id}/${teamId}/${TAB.talk}`;
   const result = await api(`/api/workshops/${ws.id}/action`, {
@@ -2136,7 +2237,7 @@ async function removeRecordPicture(id) {
   forgetDraft(key);
   editing = false;
   render();
-  toast('画像を記録から削除しました');
+  toast(`${what}を記録から削除しました`);
 }
 // A picture for the record or the map is made smaller first (at most 1600 px, JPEG), so a
 // screenshot or a photo does not weigh the workshop down.
@@ -4344,6 +4445,7 @@ async function settings() {
     summarize: '自動生成',
     pressRelease: '模擬プレス',
     evaluate: '自動評価',
+    tidy: '会話の整理',
     image: '画像生成',
     transcribe: '音声文字起こし',
   };

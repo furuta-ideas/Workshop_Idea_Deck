@@ -1,6 +1,7 @@
 import { Fault, requireThat } from './domain.js';
 import { audioType, extractTranscript } from './audio.js';
 import { evaluationPrompt } from './evaluation.js';
+import { tidyPrompt } from './tidy.js';
 
 const origin = 'https://www.genspark.ai';
 const schemas = {
@@ -486,7 +487,7 @@ export class Genspark {
     const { mode, systemInstructions, responseSchema, ...userPayload } = payload || {};
     // AIチャット・圧縮・概要抽出/分類は軽量モデルを優先し、模擬プレスと評価は設定または最安・軽量モデルを使う。
     const chatMode = mode === 'facilitation' || mode === 'compact';
-    const lightTask = ['summarize', 'keywords', 'classify', 'questions'].includes(task);
+    const lightTask = ['summarize', 'keywords', 'classify', 'questions', 'tidy'].includes(task);
     const model =
       (chatMode && (setting.chatModel || fastModel)) ||
       setting.model ||
@@ -502,6 +503,8 @@ export class Genspark {
         ? setting.pressReleasePrompt
         : task === 'evaluate'
           ? evaluationPrompt
+          : task === 'tidy'
+            ? tidyPrompt
           : mode === 'compact'
             ? '次のtranscriptはワークショップの議論の文字起こしです。誰が何を課題と感じ、どんなアイデア・根拠・結論・未解決の論点が出たかを落とさずに、日本語の箇条書きで3000字以内に圧縮してください。固有名詞と数字は残します。{"text":"…"} の形式のJSONのみを出力してください。'
             : mode === 'facilitation'
@@ -594,6 +597,8 @@ export class Genspark {
       502,
     );
     if (task === 'pressRelease') return { text: content.trim() };
+    if (task === 'tidy')
+      return { text: content.trim().replace(/^```[a-z]*\s*/, '').replace(/\s*```$/, '') };
     const plain = content.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
     try {
       return JSON.parse(plain);

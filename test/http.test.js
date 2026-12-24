@@ -1627,3 +1627,60 @@ test('HTTP: AIチャットに画像を貼り付け、①ワイガヤの会話と
   );
   assert.equal(described, 2);
 });
+
+test('HTTP: 会話の整理は話した内容だけを分けて清書し、記録の末尾に足して、元の会話は残す', async (t) => {
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  f.app.ai.genspark.verify = async () => {};
+  assert.equal((await f.req('/api/ai/connect', { apiKey: 'gsk-test-fixture-secret' }, admin)).status, 200);
+  const ws = (await f.req('/api/workshops', { name: '整理テスト' }, admin)).body,
+    teamId = Object.keys(ws.teams)[0];
+  await f.req('/api/ai/settings', { provider: 'genspark-gsk', model: '' }, admin);
+  const sent = [];
+  f.app.ai.genspark.run = async (task, input) => {
+    assert.equal(task, 'tidy');
+    sent.push(input.transcript);
+    // The pieces may be asked for in either order.
+    return { text: `**整理${input.transcript[0]}**` };
+  };
+  const none = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'tidy', teamId, apply: true }, admin);
+  assert.equal(none.status, 400);
+  const talk = `${'あ'.repeat(3000)}。
+${'い'.repeat(3000)}。`;
+  const record = `${talk}
+〔画像:abcdef1234567890〕`;
+  {
+    const w = f.app.store.get('workshops', ws.id);
+    w.teams[teamId].discussion.transcript = record;
+    f.app.store.put('workshops', ws.id, w);
+  }
+  const made = await f.req(`/api/workshops/${ws.id}/ai`, { task: 'tidy', teamId, apply: true }, admin);
+  assert.equal(made.status, 200);
+  assert.equal(made.body.applied, true);
+  assert.equal(sent.length, 2);
+  assert.equal(sent.sort().join('\n'), talk);
+  assert.equal(made.body.result.text, '**整理あ**\n\n**整理い**');
+  const { id: added, kind } = made.body.addedPicture;
+  assert.equal(kind, '会話の整理');
+  assert.equal(
+    made.body.workshop.teams[teamId].discussion.transcript,
+    `${record}
+〔会話の整理:${added}〕`,
+  );
+  const url = `/api/workshops/${ws.id}/talk-image?team=${teamId}&image=${added}`;
+  assert.equal((await f.req(url, undefined, admin)).body.text, made.body.result.text);
+  // Deleting its line from the record deletes the words too.
+  const current = f.app.store.get('workshops', ws.id);
+  const removed = await f.req(
+    `/api/workshops/${ws.id}/action`,
+    {
+      action: 'discussion',
+      payload: { teamId, transcript: record },
+      revision: current.revision,
+      requestId: id(),
+    },
+    admin,
+  );
+  assert.equal(removed.status, 200);
+  assert.equal((await f.req(url, undefined, admin)).status, 404);
+});

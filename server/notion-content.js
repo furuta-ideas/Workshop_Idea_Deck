@@ -12,6 +12,7 @@ import { validatePNG } from './png.js';
 import { preserveLocalContent } from './notion-outbox.js';
 import { patchDiscussion, hasDeckContent, ideaImageKey } from './ideas.js';
 import { recordParts, talkImageKey } from './record.js';
+import { tidyKind, tidyRuns } from './tidy.js';
 import { evaluationLines } from './evaluation.js';
 
 export const historyHeading = 'ワークショップの履歴';
@@ -711,7 +712,20 @@ export class NotionContent {
       out.push({ key: `${base}#${n}`, title: '', data: base, block: make });
     };
     for (const part of recordParts(team.discussion.transcript))
-      if (part.id)
+      if (part.kind === tidyKind) {
+        // The tidied conversation, its keywords in bold orange.
+        const words = this.store.get('kv', talkImageKey(ws.id, team.id, part.id))?.text || '';
+        [`【${tidyKind}】`, ...words.split('\n').filter((line) => line.trim())].forEach((line, i) => {
+          const rich = tidyRuns(line).flatMap(({ text, keyword }) =>
+            rt(text).map((r) => (keyword ? { ...r, annotations: { bold: true, color: 'orange' } } : r)),
+          );
+          add(`tidy:${part.id}:${i}`, async () => ({
+            object: 'block',
+            type: 'paragraph',
+            paragraph: { rich_text: rich },
+          }));
+        });
+      } else if (part.id)
         add(`img:${part.id}`, async () => {
           const stored =
             this.store.get('kv', talkImageKey(ws.id, team.id, part.id)) ||

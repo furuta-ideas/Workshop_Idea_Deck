@@ -4966,6 +4966,7 @@ button.deck-chip.active:disabled {
 /* AI chat: the グラレコ button under the heading, pictures in the answers, one row of chips. */
 #chat-pane .chat-tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 #chat-pane .chat-tools button {
@@ -5436,4 +5437,39 @@ button.deck-chip.active:disabled {
   object-fit: cover;
   border-radius: 4px;
   flex: none;
+}
+
+/* v0.44: 「会話の整理」 — in the ① record and in the chat, keywords in bold orange. */
+.tidy-body {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.tidy-body p,
+.tidy-body ul {
+  margin: 0;
+}
+.tidy-body ul {
+  padding-left: 1.4em;
+}
+.tidy-body .tidy-gap {
+  height: 0.7em;
+}
+.tidy-body strong.keyword {
+  color: #e8710a;
+  font-weight: 700;
+}
+.record-tidy.record-picture {
+  max-width: none;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fffdf8;
+}
+.record-tidy.record-picture figcaption {
+  padding: 0 0 6px;
+}
+#chat-pane .chat-message .tidy-body {
+  margin-top: 6px;
+  max-height: 320px;
+  overflow: auto;
 }
