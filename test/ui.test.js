@@ -2839,3 +2839,77 @@ test('DOM: Genspark接続済みでも設定画面に現在のアカウントと�
   assert.match(f.doc.querySelector('#genspark-account-line').textContent, /second@example\.test/);
   assert.match(f.doc.querySelector('#genspark-login-status').textContent, /second@example\.test/);
 });
+
+test('DOM: ①ワイガヤの会話や画像をAIチャットに引用し、チャット欄へ画像を貼って送信できる', async (t) => {
+  const ai = {
+    provider: 'genspark-gsk',
+    approved: [{ id: 'genspark-gsk', ready: true, approvalReference: 'Genspark', capabilities: ['questions'] }],
+    model: '',
+    chatModel: '',
+    imageModel: 'gpt-image-2.5',
+    imageQuality: 'standard',
+  };
+  const f = await setup(t, '管理者', undefined, { ai });
+  f.team.discussion.transcript = '駅前の駐輪場が足りない\n〔画像:abcd1234〕';
+  f.ws.revision++;
+  await f.state.poll();
+  click(f, '[data-tab="0"]');
+
+  // Quote conversation text via #quote-talk-to-chat picker & image directly from ①ワイガヤ.
+  assert.ok(f.doc.querySelector('#quote-talk-to-chat'));
+  assert.ok(f.doc.querySelector('[data-quote-picture="abcd1234"]'));
+  click(f, '#quote-talk-to-chat');
+  assert.ok(!f.doc.querySelector('#chat-pane').hidden);
+  const firstCheckbox = f.doc.querySelector('[data-pick-quote="0"]');
+  firstCheckbox.checked = true;
+  click(f, '#apply-talk-quotes');
+  assert.equal(f.doc.querySelectorAll('.chat-quote-chip').length, 1);
+  click(f, '[data-quote-picture="abcd1234"]');
+  assert.equal(f.doc.querySelectorAll('.chat-quote-chip').length, 2);
+
+  // Paste an image into #advice-question.
+  assert.ok(f.doc.querySelector('#chat-add-image'));
+  assert.ok(f.doc.querySelector('#chat-quote-talk'));
+  f.window.URL.createObjectURL = () => 'blob:fake';
+  f.window.URL.revokeObjectURL = () => {};
+  f.window.Image = class {
+    set src(_) {
+      this.naturalWidth = 100;
+      this.naturalHeight = 80;
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+  f.window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, drawImage() {} });
+  f.window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,QUJDREVGRw==';
+  const pasteEvent = new f.window.Event('paste', { bubbles: true, cancelable: true });
+  pasteEvent.clipboardData = {
+    items: [{ type: 'image/png', getAsFile: () => ({ type: 'image/png' }) }],
+  };
+  f.doc.querySelector('#advice-question').dispatchEvent(pasteEvent);
+  await settle();
+  assert.equal(f.doc.querySelectorAll('.chat-attach-chip').length, 1);
+
+  f.state.adviceResponse = {
+    should_speak: true,
+    source: 'ai',
+    character: 'kashi',
+    bubble_text: '引用と画像を確認しました。',
+  };
+  f.doc
+    .querySelector('#advice-chat-form')
+    .dispatchEvent(new f.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+
+  const call = f.calls.filter((c) => c.path.endsWith('/advice') && c.body).at(-1).body;
+  assert.equal(call.images.length, 1);
+  assert.equal(call.images[0].image, 'QUJDREVGRw==');
+  assert.equal(call.quotes.length, 2);
+  assert.equal(call.quotes[0].kind, 'text');
+  assert.match(call.quotes[0].text, /駅前の駐輪場が足りない/);
+  assert.equal(call.quotes[1].kind, 'image');
+  assert.equal(call.quotes[1].id, 'abcd1234');
+  assert.equal(f.doc.querySelectorAll('.chat-quote-chip').length, 0);
+  assert.equal(f.doc.querySelectorAll('.chat-attach-chip').length, 0);
+  assert.ok(f.doc.querySelector('.chat-message.chat-user .chat-user-extras'));
+  assert.match(f.doc.querySelector('.chat-message.chat-assistant').textContent, /引用と画像を確認しました/);
+});

@@ -326,4 +326,21 @@ test('相談最適化: クイック相談や一般語ではWeb検索を走らせ
     question: '最新の防災トレンドを調べてください',
   });
   assert.equal(searches, 1);
+
+  const beforeCalls = f.calls.length;
+  const r2 = await f.facilitator.advise(f.ws, f.user, {
+    ...f.body,
+    question: '',
+    attachedImages: ['ホワイトボードの手書き図'],
+    quotes: undefined,
+    quotedMaterials: [
+      { kind: 'text', text: '駅前の待ち時間が長い' },
+      { kind: 'image', label: '貼り付けた画像', description: '改札前の混雑写真' },
+    ],
+  });
+  assert.equal(r2.should_speak, true);
+  const sent = f.calls[beforeCalls].input;
+  assert.deepEqual(sent.attached_images, ['ホワイトボードの手書き図']);
+  assert.equal(sent.quoted_materials.length, 2);
+  assert.match(sent.systemInstructions, /attached_images/);
 });

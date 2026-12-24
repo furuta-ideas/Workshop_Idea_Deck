@@ -46,13 +46,13 @@ export function configuration(env = process.env) {
     port: Number(env.PORT || 4317),
     origin: env.APP_ORIGIN || 'http://localhost:4317',
     // The short address of the guest login page ('/j'), shown on the join screen unless the
-    // admin saves another one. https://x.gd/Gpbbv leads to this app's own '/j'.
+    // admin saves another one. https://x.gd/4IAs1 leads to this app's own '/j'.
     joinUrl:
       env.JOIN_SHORT_URL ??
-      (/^https:\/\/workshop-idea-deck\.furuta-ideas\.workers\.dev\/?$/i.test(
+      (/^https:\/\/workshop-idea-deck\.spiral-up\.workers\.dev\/?$/i.test(
         String(env.APP_ORIGIN || '').trim(),
       )
-        ? 'https://x.gd/Gpbbv'
+        ? 'https://x.gd/4IAs1'
         : ''),
     rpId: env.RP_ID || 'localhost',
     secure: env.SECURE_COOKIE === 'true',
@@ -685,13 +685,93 @@ export function createApp(config = configuration(), overrides = {}) {
         json(res, view(ws, user));
         return;
       }
+      const parseImageUpload = (data) => {
+        requireThat(
+          typeof data === 'string' && data.length > 20 && data.length < 4 * 1024 * 1024,
+          '画像が大きすぎます。小さくしてから貼り付けてください',
+          413,
+        );
+        const head = Buffer.from(data.slice(0, 24), 'base64').toString('latin1');
+        const mime = head.startsWith('\x89PNG')
+          ? 'image/png'
+          : head.startsWith('\xff\xd8')
+            ? 'image/jpeg'
+            : head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'
+              ? 'image/webp'
+              : null;
+        requireThat(mime, 'PNG・JPEG・WebPの画像を貼り付けてください');
+        return mime;
+      };
+      const describeCachedImage = async (cacheKey, picture) => {
+        const cached = store.get('kv', cacheKey)?.text;
+        if (cached) return cached;
+        if (ai.settings().provider !== 'genspark-gsk' || !ai.gskKey()) return '';
+        try {
+          const note = await ai.genspark.describeImage(ai.gskKey(), picture);
+          store.put('kv', cacheKey, { text: note });
+          return note;
+        } catch (e) {
+          throw new Fault(
+            502,
+            /scope/i.test(e?.message)
+              ? '画像の内容を読み取れませんでした（Gensparkのキーに understand_images の権限を追加してください）'
+              : e?.message || '画像の内容を読み取れませんでした',
+          );
+        }
+      };
       if (route === 'advice' && req.method === 'POST') {
         rateLimit(store, `facilitation:${user.email}`, 40, 600000, { memory: true });
+        let adviceBody = body;
+        if (body.images !== undefined || body.quotes !== undefined) {
+          access(store, ws, user, true);
+          const team = teamFor(ws, user, body.teamId);
+          const rawImages = body.images === undefined ? [] : body.images;
+          const rawQuotes = body.quotes === undefined ? [] : body.quotes;
+          requireThat(Array.isArray(rawImages) && rawImages.length <= 3, '画像は3枚まで添付できます');
+          requireThat(Array.isArray(rawQuotes) && rawQuotes.length <= 6, '引用は6件までです');
+          const attachedImages = await Promise.all(
+            rawImages.map(async (item) => {
+              const b64 = item?.image ?? item?.base64;
+              const mime = parseImageUpload(b64);
+              const note = await describeCachedImage(`chat-image-note:${hash(b64)}`, {
+                mime,
+                base64: b64,
+              });
+              return note || '（添付画像）';
+            }),
+          );
+          const quotedMaterials = await Promise.all(
+            rawQuotes.map(async (q) => {
+              requireThat(q && ['text', 'image'].includes(q.kind), '引用の形式が不正です');
+              if (q.kind === 'text') {
+                const snippet = text(q.text, 2000);
+                requireThat(snippet, '引用する文章が空です');
+                return { kind: 'text', text: snippet };
+              }
+              const pictureId = String(q.id || '');
+              requireThat(/^[a-f0-9]{8,64}$/.test(pictureId), '引用する画像が見つかりません', 404);
+              const pic =
+                store.get('kv', talkImageKey(ws.id, team.id, pictureId)) ||
+                store.get('kv', ideaImageKey(ws.id, pictureId));
+              requireThat(pic?.base64, '引用する画像が見つかりません', 404);
+              const note = await describeCachedImage(
+                `talk-image-note:${ws.id}:${team.id}:${pictureId}`,
+                pic,
+              );
+              return {
+                kind: 'image',
+                label: text(q.pictureKind || '画像', 40),
+                description: note || '（ワイガヤの画像）',
+              };
+            }),
+          );
+          adviceBody = { ...body, attachedImages, quotedMaterials };
+        }
         if (body.stream === true) sse = createSSE(res);
         const adviceResult = await facilitator.advise(
           ws,
           user,
-          body,
+          adviceBody,
           undefined,
           sse ? (chunk) => sse.delta(chunk) : undefined,
         );
@@ -891,20 +971,7 @@ export function createApp(config = configuration(), overrides = {}) {
         access(store, ws, user, true);
         const team = teamFor(ws, user, body.teamId);
         rateLimit(store, `talk-image:${user.email}`, 60, 600000);
-        requireThat(
-          typeof body.image === 'string' && body.image.length > 20 && body.image.length < 4 * 1024 * 1024,
-          '画像が大きすぎます。小さくしてから貼り付けてください',
-          413,
-        );
-        const head = Buffer.from(body.image.slice(0, 24), 'base64').toString('latin1');
-        const mime = head.startsWith('\x89PNG')
-          ? 'image/png'
-          : head.startsWith('\xff\xd8')
-            ? 'image/jpeg'
-            : head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'
-              ? 'image/webp'
-              : null;
-        requireThat(mime, 'PNG・JPEG・WebPの画像を貼り付けてください');
+        const mime = parseImageUpload(body.image);
         const size = (v) => (Number.isInteger(v) && v > 0 && v <= 20000 ? v : 0);
         const added = keepPicture(ws, team, '画像', {
           mime,

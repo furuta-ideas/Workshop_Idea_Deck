@@ -1272,8 +1272,17 @@ const refitMap = () =>
 function openAdviceChat() {
   if (!ws || !team()) return;
   const key = adviceKey();
-  if (!chats.has(key)) chats.set(key, { messages: [], draft: '', character: currentCharacter() });
+  if (!chats.has(key))
+    chats.set(key, {
+      messages: [],
+      draft: '',
+      attachments: [],
+      quotes: [],
+      character: currentCharacter(),
+    });
   const chat = chats.get(key);
+  chat.attachments ||= [];
+  chat.quotes ||= [];
   chat.character = currentCharacter();
   chat.context = chatContext();
   chat.screen = adviceScreen();
@@ -1284,6 +1293,70 @@ function openAdviceChat() {
   $('.chat-toggle')?.setAttribute('hidden', '');
   renderAdviceChat(chat);
   refitMap();
+}
+async function addChatImageFile(chat, file) {
+  if (!file || !file.type?.startsWith('image/')) return;
+  chat.attachments ||= [];
+  if (chat.attachments.length >= 3) throw Error('画像は3枚まで添付できます');
+  const pic = await shrinkPicture(file);
+  chat.attachments.push({
+    image: pic.image,
+    dataUrl: `data:image/jpeg;base64,${pic.image}`,
+  });
+  if (activeAdviceChat === chat && chatOpen) renderAdviceChat(chat, false);
+}
+function quoteToAdviceChat(quote) {
+  if (!ws || !team()) return;
+  if (!chatOpen) openAdviceChat();
+  const chat = activeAdviceChat;
+  if (!chat) return;
+  chat.quotes ||= [];
+  if (quote.kind === 'text') {
+    const snippet = String(quote.text || '').trim();
+    if (!snippet) throw Error('引用する会話がありません');
+    if (!chat.quotes.some((q) => q.kind === 'text' && q.text === snippet)) {
+      if (chat.quotes.length >= 6) throw Error('引用は6件までです');
+      chat.quotes.push({ kind: 'text', text: snippet });
+    }
+  } else if (quote.kind === 'image') {
+    if (!chat.quotes.some((q) => q.kind === 'image' && q.id === quote.id)) {
+      if (chat.quotes.length >= 6) throw Error('引用は6件までです');
+      chat.quotes.push({
+        kind: 'image',
+        id: quote.id,
+        pictureKind: quote.pictureKind || '画像',
+        wsId: ws.id,
+        teamId,
+      });
+    }
+  }
+  renderAdviceChat(chat, true);
+}
+function openTalkQuotePicker(chat) {
+  const raw = ($('#transcript')?.value ?? team()?.discussion.transcript) || '';
+  const parts = recordParts(raw).filter((p) => p.id || String(p.text || '').trim());
+  if (!parts.length) throw Error('①「ワイガヤ」に引用できる会話や画像がまだありません');
+  const items = parts
+    .map((p, i) =>
+      p.id
+        ? `<label class="quote-pick-item"><input type="checkbox" data-pick-quote="${i}"><img src="${talkImageUrl(p.id)}" alt="${esc(pictureLabel(p.kind))}"><span>${esc(pictureLabel(p.kind))}</span></label>`
+        : `<label class="quote-pick-item"><input type="checkbox" data-pick-quote="${i}"><span>${esc([...p.text.trim()].slice(0, 120).join('') + ([...p.text.trim()].length > 120 ? '…' : ''))}</span></label>`,
+    )
+    .join('');
+  openDialog(
+    `<h2>① ワイガヤから引用</h2><p class="muted">AIチャットに引用したい会話や画像を選んでください。</p><div class="quote-picker">${items}</div><div class="row section-actions"><button type="button" id="apply-talk-quotes" class="primary">AIチャットに引用する</button></div>`,
+  );
+  $('#apply-talk-quotes').onclick = guarded(() => {
+    const picked = $$('[data-pick-quote]:checked', modalContent).map((el) => parts[Number(el.dataset.pickQuote)]);
+    if (!picked.length) throw Error('引用する項目を1つ以上選んでください');
+    for (const p of picked)
+      quoteToAdviceChat(
+        p.id
+          ? { kind: 'image', id: p.id, pictureKind: p.kind }
+          : { kind: 'text', text: [...p.text.trim()].slice(0, 2000).join('') },
+      );
+    modal.close();
+  });
 }
 function closeAdviceChat() {
   stopChatVoice();
@@ -1308,21 +1381,54 @@ function syncAdviceChat() {
 }
 function renderAdviceChat(chat, focus = true) {
   activeAdviceChat = chat;
+  chat.attachments ||= [];
+  chat.quotes ||= [];
   const busy = !!chat.busy,
     listening = !!chatVoiceSession,
     here = ws?.id === chat.context.wsId,
-    canMake = here && editableTeam();
+    canMake = here && editableTeam(),
+    hasPendingExtras = chat.attachments.length > 0 || chat.quotes.length > 0;
   const picture = (m, i) =>
     m.picture
       ? `<button type="button" class="chat-picture image-open" data-chat-picture="${i}" aria-label="${esc(pictureLabel(m.picture.kind))}を拡大" title="クリックで拡大"><img src="${talkImageUrl(m.picture.id, m.picture.wsId, m.picture.teamId)}" alt="${esc(pictureLabel(m.picture.kind))}"></button>`
       : '';
+  const userExtras = (m, i) => {
+    const quotes = (m.quotes || [])
+      .map((q, qi) =>
+        q.kind === 'image'
+          ? `<button type="button" class="chat-quote-thumb image-open" data-chat-user-quote-pic="${i}:${qi}" title="クリックで拡大"><img src="${talkImageUrl(q.id, q.wsId, q.teamId)}" alt="${esc(pictureLabel(q.pictureKind))}"><span>${esc(pictureLabel(q.pictureKind))}</span></button>`
+          : `<blockquote class="chat-user-quote">${esc([...q.text].slice(0, 120).join('') + ([...q.text].length > 120 ? '…' : ''))}</blockquote>`,
+      )
+      .join('');
+    const attaches = (m.attachments || [])
+      .map(
+        (a, ai) =>
+          `<button type="button" class="chat-picture image-open" data-chat-user-attach="${i}:${ai}" title="クリックで拡大"><img src="${a.dataUrl}" alt="添付画像"></button>`,
+      )
+      .join('');
+    return quotes || attaches ? `<div class="chat-user-extras">${quotes}${attaches}</div>` : '';
+  };
+  const pendingExtras = hasPendingExtras
+    ? `<div class="chat-pending-items">${chat.quotes
+        .map((q, i) =>
+          q.kind === 'image'
+            ? `<span class="chat-quote-chip"><img src="${talkImageUrl(q.id, q.wsId, q.teamId)}" alt="${esc(pictureLabel(q.pictureKind))}"><span>引用：${esc(pictureLabel(q.pictureKind))}</span><button type="button" data-remove-quote="${i}" aria-label="引用を外す">×</button></span>`
+            : `<span class="chat-quote-chip"><span>❝ ${esc([...q.text].slice(0, 36).join('') + ([...q.text].length > 36 ? '…' : ''))}</span><button type="button" data-remove-quote="${i}" aria-label="引用を外す">×</button></span>`,
+        )
+        .join('')}${chat.attachments
+        .map(
+          (a, i) =>
+            `<span class="chat-attach-chip"><img src="${a.dataUrl}" alt="添付画像"><button type="button" data-remove-attach="${i}" aria-label="添付画像を削除">×</button></span>`,
+        )
+        .join('')}</div>`
+    : '';
   chatPane.innerHTML = `<section class="character-chat"><div class="chat-heading"><div class="character-picker">${characterAvatar(chat.character, busy ? 'thinking' : 'speaking', true)}<h2>AIチャット</h2></div><button id="chat-close" class="icon" aria-label="AIチャットを閉じる">×</button></div>
-    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button></div>
+    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button><button type="button" id="chat-quote-talk" class="quote-talk-button" title="①のディスカッションの記録（会話や画像）から選んで引用します"${disabled(!busy)}>❝ ワイガヤから引用</button></div>
     <p class="chat-context">${esc(chat.context.stage)} · ${esc(chat.context.team)}${aiAvailable('questions') ? '' : ' · Genspark 未接続'}</p>
-    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small><p>${esc(m.text)}</p>${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
+    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small>${userExtras(m, i)}<p>${esc(m.text)}</p>${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>画像の貼り付け（Ctrl＋V）や①ワイガヤの会話・画像の引用もできます。「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
     <p id="chat-error" class="error" role="alert">${esc(chat.error || '')}</p>
     <div class="quick-prompts" role="group" aria-label="よく使う相談">${(quickPrompts[chat.context.phase] || []).map(([id, label]) => `<button type="button" class="chip" data-quick="${id}"${disabled(!busy)}>${esc(label)}</button>`).join('')}</div>
-    <form id="advice-chat-form"><label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="ご相談・ご依頼を入力してください（Ctrl＋Enterで送信）。マイクで話しても入力できます"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between chat-send-row"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button type="submit" id="chat-send" class="primary"${disabled(!busy)}>${busy ? '処理中…' : '送信 ↗'}</button></div></form></section>`;
+    <form id="advice-chat-form">${pendingExtras}<label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="ご相談・ご依頼を入力（Ctrl＋Enterで送信／画像貼り付け Ctrl＋V 可）"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between chat-send-row"><div class="row chat-input-actions"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button type="button" id="chat-add-image" title="画像を添付します（貼り付け Ctrl＋V も可）"${disabled(!busy)}>＋ 画像</button><input type="file" id="chat-image-file" accept="image/*" hidden></div><button type="submit" id="chat-send" class="primary"${disabled(!busy)}>${busy ? '処理中…' : '送信 ↗'}</button></div></form></section>`;
   $('#chat-close').onclick = closeAdviceChat;
   $('#advice-question').oninput = (e) => (chat.draft = e.target.value);
   $('#advice-question').onkeydown = (e) => {
@@ -1331,6 +1437,35 @@ function renderAdviceChat(chat, focus = true) {
       $('#advice-chat-form').requestSubmit();
     }
   };
+  $('#advice-question').onpaste = (e) => {
+    const file = [...(e.clipboardData?.items || [])]
+      .find((item) => item.type.startsWith('image/'))
+      ?.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    void guarded(() => addChatImageFile(chat, file))();
+  };
+  $('#chat-add-image').onclick = () => $('#chat-image-file')?.click();
+  $('#chat-image-file').onchange = guarded(async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    for (const file of files) await addChatImageFile(chat, file);
+  });
+  $$('[data-remove-attach]', chatPane).forEach(
+    (b) =>
+      (b.onclick = () => {
+        chat.attachments.splice(Number(b.dataset.removeAttach), 1);
+        renderAdviceChat(chat, false);
+      }),
+  );
+  $$('[data-remove-quote]', chatPane).forEach(
+    (b) =>
+      (b.onclick = () => {
+        chat.quotes.splice(Number(b.dataset.removeQuote), 1);
+        renderAdviceChat(chat, false);
+      }),
+  );
+  $('#chat-quote-talk').onclick = guarded(() => openTalkQuotePicker(chat));
   $('#chat-voice').onclick = guarded(() => chatVoice(chat));
   $('#chat-graphic').onclick = guarded(() => chatPicture(chat, 'graphic', 'グラレコを作成してください。'));
   $$('[data-chat-picture]', chatPane).forEach(
@@ -1338,6 +1473,22 @@ function renderAdviceChat(chat, focus = true) {
       (b.onclick = () => {
         const p = chat.messages[Number(b.dataset.chatPicture)]?.picture;
         if (p) showRecordPicture(p.id, p.kind, p.wsId, p.teamId);
+      }),
+  );
+  $$('[data-chat-user-attach]', chatPane).forEach(
+    (b) =>
+      (b.onclick = () => {
+        const [mi, ai] = b.dataset.chatUserAttach.split(':').map(Number);
+        const a = chat.messages[mi]?.attachments?.[ai];
+        if (a) openDialog(`<h2>添付画像</h2><img class="image-large" src="${a.dataUrl}" alt="添付画像">`);
+      }),
+  );
+  $$('[data-chat-user-quote-pic]', chatPane).forEach(
+    (b) =>
+      (b.onclick = () => {
+        const [mi, qi] = b.dataset.chatUserQuotePic.split(':').map(Number);
+        const q = chat.messages[mi]?.quotes?.[qi];
+        if (q) showRecordPicture(q.id, q.pictureKind, q.wsId, q.teamId);
       }),
   );
   $$('[data-quick]', chatPane).forEach(
@@ -1384,9 +1535,12 @@ function renderAdviceChat(chat, focus = true) {
     // The field itself is read too: some keyboards (dictation, predictive text) put words
     // in without telling the page.
     const question = ($('#advice-question')?.value || chat.draft).trim();
-    if (!question) return $('#advice-question').focus();
+    const attachments = [...(chat.attachments || [])];
+    const quotes = [...(chat.quotes || [])];
+    if (!question && !attachments.length && !quotes.length) return $('#advice-question').focus();
     // A request for a picture is made as a picture, not answered in words.
-    if (pictureRequest(question)) return chatPicture(chat, graphicRequest(question) ? 'graphic' : 'chat', question);
+    if (question && !attachments.length && !quotes.length && pictureRequest(question))
+      return chatPicture(chat, graphicRequest(question) ? 'graphic' : 'chat', question);
     const intent = chat.intent || undefined;
     chat.intent = null;
     // Re-read the board so the answer uses the step and the screen shown right now.
@@ -1395,8 +1549,11 @@ function renderAdviceChat(chat, focus = true) {
       chat.screen = adviceScreen();
     }
     const conversation = chat.messages.slice(-10).map(({ role, text }) => ({ role, text }));
-    chat.messages.push({ role: 'user', text: question });
+    const displayQuestion = question || '添付した画像・引用について教えてください。';
+    chat.messages.push({ role: 'user', text: displayQuestion, attachments, quotes });
     chat.draft = '';
+    chat.attachments = [];
+    chat.quotes = [];
     chat.busy = true;
     chat.busyLabel = '';
     chat.error = '';
@@ -1410,6 +1567,16 @@ function renderAdviceChat(chat, focus = true) {
           phase: chat.context.phase,
           event: 'help_requested',
           question,
+          ...(attachments.length ? { images: attachments.map((a) => ({ image: a.image })) } : {}),
+          ...(quotes.length
+            ? {
+                quotes: quotes.map((q) =>
+                  q.kind === 'text'
+                    ? { kind: 'text', text: q.text }
+                    : { kind: 'image', id: q.id, pictureKind: q.pictureKind },
+                ),
+              }
+            : {}),
           ...(intent ? { intent } : {}),
           character: chat.character,
           conversation,
@@ -1441,6 +1608,8 @@ function renderAdviceChat(chat, focus = true) {
     } catch (err) {
       chat.error = err.message;
       chat.draft = question;
+      chat.attachments = attachments;
+      chat.quotes = quotes;
       chat.messages.pop();
     } finally {
       chat.busy = false;
@@ -1846,7 +2015,7 @@ function talkView() {
   const d = team().discussion,
     canEdit = editableTeam(),
     on = !!talk;
-  return `<div class="deck-discussion talk-view ${scaleClass()}"><div class="panel talk-panel"><form id="talk-form"><div class="row between discussion-heading"><h3>ディスカッションの記録</h3><div class="row talk-controls">${SpeechRec && aiAvailable('transcribe') ? `<label class="talk-engine" for="talk-engine">文字起こし</label><select id="talk-engine"${on ? ' disabled' : ''}><option value="browser"${talkEngine() === 'browser' ? ' selected' : ''}>ブラウザー（無料）</option><option value="genspark"${talkEngine() === 'genspark' ? ' selected' : ''}>Genspark（句読点あり・クレジット使用）</option></select>` : ''}<button type="button" id="add-record-picture" class="text-button" title="画像を記録の末尾に追加します（記録の上で貼り付け（Ctrl＋V）もできます）"${disabled(canEdit)}>＋ 画像を追加</button><input type="file" id="record-picture-file" accept="image/*" hidden><button type="button" id="record-discussion" class="${on ? 'is-recording' : ''}" aria-pressed="${on}"${disabled(canEdit)}>${micIcon()} ${on ? '録音を停止' : '録音開始'}</button></div></div><div id="audio-status">${talkStatus()}</div>
+  return `<div class="deck-discussion talk-view ${scaleClass()}"><div class="panel talk-panel"><form id="talk-form"><div class="row between discussion-heading"><h3>ディスカッションの記録</h3><div class="row talk-controls">${SpeechRec && aiAvailable('transcribe') ? `<label class="talk-engine" for="talk-engine">文字起こし</label><select id="talk-engine"${on ? ' disabled' : ''}><option value="browser"${talkEngine() === 'browser' ? ' selected' : ''}>ブラウザー（無料）</option><option value="genspark"${talkEngine() === 'genspark' ? ' selected' : ''}>Genspark（句読点あり・クレジット使用）</option></select>` : ''}<button type="button" id="quote-talk-to-chat" class="text-button" title="選択中の会話（または記録の会話・画像）をAIチャットに引用します">💬 AIチャットに引用</button><button type="button" id="add-record-picture" class="text-button" title="画像を記録の末尾に追加します（記録の上で貼り付け（Ctrl＋V）もできます）"${disabled(canEdit)}>＋ 画像を追加</button><input type="file" id="record-picture-file" accept="image/*" hidden><button type="button" id="record-discussion" class="${on ? 'is-recording' : ''}" aria-pressed="${on}"${disabled(canEdit)}>${micIcon()} ${on ? '録音を停止' : '録音開始'}</button></div></div><div id="audio-status">${talkStatus()}</div>
   <textarea id="transcript" data-draft="transcript" maxlength="100000" hidden${disabled(canEdit)}>${esc(d.transcript)}</textarea>
   <div id="record" class="record transcript" role="group" aria-label="ディスカッションの記録"></div>
   <div class="row between"><span class="save-hint">${talkEngine() === 'browser' ? '録音がONの間は、話したそばから文字にして自動で保存します（無料。ほかのタブに移っても続きます）。文章や画像は、あとから修正・削除できます' : '録音がONの間は、約１分ごとに文字にして自動で保存します（Gensparkのクレジットを使います。ほかのタブに移っても続きます）。文章や画像は、あとから修正・削除できます'}</span></div>${talkEngine() === 'genspark' ? `<p class="muted">${aiStatus('transcribe')}</p>` : ''}</form></div></div>`;
@@ -1877,7 +2046,7 @@ function renderRecord() {
   box.innerHTML = parts
     .map((p, i) =>
       p.id
-        ? `<figure class="record-picture" data-picture="${p.id}" data-kind="${p.kind}"><button type="button" class="image-open" data-show-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を拡大" title="クリックで拡大"><img src="${talkImageUrl(p.id)}" alt="${pictureLabel(p.kind)}" loading="lazy"></button><figcaption><span>${pictureLabel(p.kind)}</span>${canEdit ? `<button type="button" class="text-button danger" data-remove-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を削除">削除</button>` : ''}</figcaption></figure>`
+        ? `<figure class="record-picture" data-picture="${p.id}" data-kind="${p.kind}"><button type="button" class="image-open" data-show-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を拡大" title="クリックで拡大"><img src="${talkImageUrl(p.id)}" alt="${pictureLabel(p.kind)}" loading="lazy"></button><figcaption><span>${pictureLabel(p.kind)}</span><span class="record-picture-actions"><button type="button" class="text-button" data-quote-picture="${p.id}" title="この画像をAIチャットに引用します">💬 引用</button>${canEdit ? `<button type="button" class="text-button danger" data-remove-picture="${p.id}" aria-label="${pictureLabel(p.kind)}を削除">削除</button>` : ''}</span></figcaption></figure>`
         : `<textarea id="record-text-${n++}" class="record-text" data-record-text rows="1" aria-label="記録の文章"${i === parts.length - 1 && parts.length === 1 && !p.text ? ` placeholder="${recordHint}"` : ''}${disabled(canEdit)}>${esc(p.text)}</textarea>`,
     )
     .join('');
@@ -1893,6 +2062,16 @@ function renderRecord() {
     (b) =>
       (b.onclick = () =>
         showRecordPicture(b.dataset.showPicture, b.closest('[data-kind]').dataset.kind)),
+  );
+  $$('[data-quote-picture]', box).forEach(
+    (b) =>
+      (b.onclick = guarded(() =>
+        quoteToAdviceChat({
+          kind: 'image',
+          id: b.dataset.quotePicture,
+          pictureKind: b.closest('[data-kind]').dataset.kind,
+        }),
+      )),
   );
   $$('[data-remove-picture]', box).forEach(
     (b) => (b.onclick = guarded(() => removeRecordPicture(b.dataset.removePicture))),
@@ -3156,6 +3335,21 @@ function bindStep() {
       if (!picture || event.clipboardData.getData('text/plain')?.trim()) return;
       event.preventDefault();
       void guarded(() => addRecordPicture(picture))();
+    });
+    $('#quote-talk-to-chat').onmousedown = (e) => e.preventDefault();
+    $('#quote-talk-to-chat').onclick = guarded(() => {
+      const active = document.activeElement;
+      if (active?.matches?.('[data-record-text]')) {
+        const start = active.selectionStart ?? 0,
+          end = active.selectionEnd ?? 0;
+        if (start !== end) {
+          const selectedText = active.value.slice(start, end).trim();
+          if (selectedText)
+            return quoteToAdviceChat({ kind: 'text', text: [...selectedText].slice(0, 2000).join('') });
+        }
+      }
+      if (!chatOpen) openAdviceChat();
+      openTalkQuotePicker(activeAdviceChat);
     });
     $('#add-record-picture').onclick = () => $('#record-picture-file').click();
     $('#record-picture-file').onchange = guarded(async (e) => {

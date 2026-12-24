@@ -1556,3 +1556,74 @@ test('HTTP: 接続中Gensparkメールアドレスは管理者/api/meだけに�
   assert.equal(editorMe.body.credit, undefined);
   assert.doesNotMatch(JSON.stringify(editorMe.body), /genspark-owner@example\.test/);
 });
+
+test('HTTP: AIチャットに画像を貼り付け、①ワイガヤの会話と画像を引用して相談できる', async (t) => {
+  const f = await setup(t),
+    admin = await f.login('admin@example.test');
+  const ws = (await f.req('/api/workshops', { name: '引用テスト' }, admin)).body,
+    teamId = Object.keys(ws.teams)[0];
+  f.app.ai.genspark.verify = async () => ({ status: 'ok', data: { email: 'u@example.test' } });
+  await f.req('/api/ai/connect', { apiKey: 'gsk-test-fixture-secret' }, admin);
+  const added = await f.req(
+    `/api/workshops/${ws.id}/talk-image`,
+    { teamId, image: testPNG(), width: 16, height: 9 },
+    admin,
+  );
+  assert.equal(added.status, 200);
+  const talkImgId = added.body.addedPicture.id;
+
+  let described = 0;
+  f.app.ai.genspark.describeImage = async () => {
+    described++;
+    return `画像の説明#${described}`;
+  };
+  let seenInput;
+  f.app.ai.run = async (task, input) => {
+    seenInput = input;
+    return {
+      should_speak: true,
+      message_id: 'chat-quoted',
+      phase: input.phase,
+      message_type: 'help_answer',
+      robot_animation: 'speaking',
+      bubble_text: '画像と引用を確認しました。',
+      duration_ms: 10000,
+    };
+  };
+  const r1 = await f.req(
+    `/api/workshops/${ws.id}/advice`,
+    {
+      teamId,
+      phase: 'ideation',
+      event: 'help_requested',
+      question: 'この図と会話から提案して',
+      images: [{ image: testPNG() }],
+      quotes: [
+        { kind: 'text', text: '雨の日に傘が邪魔' },
+        { kind: 'image', id: talkImgId, pictureKind: '画像' },
+      ],
+    },
+    admin,
+  );
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.bubble_text, '画像と引用を確認しました。');
+  assert.equal(seenInput.attached_images.length, 1);
+  assert.equal(seenInput.quoted_materials.length, 2);
+  assert.equal(seenInput.quoted_materials[0].text, '雨の日に傘が邪魔');
+  assert.match(seenInput.quoted_materials[1].description, /画像の説明/);
+  assert.equal(described, 2);
+
+  // Repeating the same quoted ① image uses the cached talk-image-note.
+  await f.req(
+    `/api/workshops/${ws.id}/advice`,
+    {
+      teamId,
+      phase: 'ideation',
+      event: 'help_requested',
+      question: 'もう一度',
+      quotes: [{ kind: 'image', id: talkImgId, pictureKind: '画像' }],
+    },
+    admin,
+  );
+  assert.equal(described, 2);
+});

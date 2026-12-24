@@ -5322,3 +5322,118 @@ button.deck-chip.active:disabled {
     font-size: 14px;
   }
 }
+/* AI chat image attachments and ① talk quotes */
+.chat-pending-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+.chat-attach-chip,
+.chat-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: #edf5ef;
+  border: 1px solid #c6dccd;
+  font-size: 12px;
+  color: #24402d;
+  max-width: 100%;
+}
+.chat-attach-chip img,
+.chat-quote-chip img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.chat-attach-chip button,
+.chat-quote-chip button {
+  border: none;
+  background: transparent;
+  color: #546e5c;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+.chat-input-actions {
+  display: flex;
+  gap: 6px;
+}
+.chat-user-extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.chat-user-quote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid #63a078;
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 4px;
+  font-size: 12px;
+  color: #2d4636;
+  max-width: 100%;
+}
+.chat-quote-thumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  cursor: zoom-in;
+  font-size: 11px;
+}
+.chat-quote-thumb img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.record-picture-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.record-quote-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin: -2px 0 4px;
+}
+.record-quote-bar .text-button {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+.quote-picker {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+.quote-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfdfb;
+  cursor: pointer;
+  font-size: 13px;
+}
+.quote-pick-item img {
+  width: 56px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: none;
+}
