@@ -2,8 +2,8 @@ import { text, requireThat, totals } from './domain.js';
 import { withoutPictures } from './record.js';
 const stages = {
   ideation: '② マインドマップ（収束）',
-  selection: '③ アイデアデッキ（深耕）',
-  visualization: '③ アイデアデッキ（深耕）',
+  selection: '③ アイデアデッキ（昇華）',
+  visualization: '③ アイデアデッキ（昇華）',
   voting: '④ アイデア一覧（評価）',
 };
 // The record without its picture lines: its latest part.

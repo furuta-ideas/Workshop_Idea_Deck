@@ -205,7 +205,7 @@ a {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: #fff;
+  background: #d9effc;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3492,16 +3492,20 @@ button.deck-chip:not(.active):hover{border-color:#2f6fde}
 
 /* ---- v0.18: UI spec Rev1 ------------------------------------------------- */
 /* #1–#3: the opening picture stays behind the login card and the workshop list. */
-#splash img {
-  object-fit: cover;
-}
 .opening {
   min-height: 100vh;
   display: grid;
   place-items: center;
   padding: 24px;
   box-sizing: border-box;
-  background: #d9effc url('/WorkShop_Top.png') center / cover no-repeat;
+}
+/* The whole opening picture, as large as the screen allows, without cutting any edge. */
+.opening::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: #d9effc url('/WorkShop_Top.png') center / contain no-repeat;
 }
 .opening-card {
   width: min(430px, 100%);

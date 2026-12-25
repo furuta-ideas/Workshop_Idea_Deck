@@ -70,7 +70,7 @@ const joining = joinPath || !!joinId;
 const titles = [
   '（発散）ワイガヤ',
   '（収束）マインドマップ',
-  '（深耕）アイデアデッキ',
+  '（昇華）アイデアデッキ',
   '（評価）アイデア一覧',
 ];
 const TAB = { talk: 0, map: 1, deck: 2, ideas: 3 };

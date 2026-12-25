@@ -1406,7 +1406,7 @@ test('DOM: 新しいタブ名、Notion未同期の明示、再同期後の編集
   assert.deepEqual(labels, [
     '①（発散）ワイガヤ',
     '②（収束）マインドマップ',
-    '③（深耕）アイデアデッキ',
+    '③（昇華）アイデアデッキ',
     '④（評価）アイデア一覧',
   ]);
   assert.equal(f.doc.querySelector('.main .content-status'), null);
