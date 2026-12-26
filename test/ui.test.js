@@ -458,7 +458,7 @@ test('DOM: PINは選んだトピックに押すたびに1票。−1で自分の�
   // PIN, 色, 並列, 子 — in this order, at the bottom of the map.
   assert.deepEqual(
     [...f.doc.querySelectorAll('.map-add > button:not([hidden])')].map((b) => b.textContent),
-    ['PIN', '色', '並列', '子'],
+    ['PIN', '色', '編集', '並列', '子'],
   );
   // Nothing selected: PIN only says what to do.
   click(f, '#pin-fab');
@@ -2963,4 +2963,35 @@ test('DOM: 「会話の整理」は結果を①の記録の末尾とAIチャッ�
     assert.equal(box.querySelectorAll('li').length, 2);
     assert.equal(box.querySelector('b'), null);
   }
+});
+
+test('DOM: iPadでは「編集」ボタンとダブルタップで、マップのトピックの文字を直せる', async (t) => {
+  const f = await setup(t);
+  click(f, '[data-tab="1"]');
+  const node = () => f.doc.querySelector('[data-node="node-1"]');
+  const close = async () => {
+    f.doc
+      .querySelector('#topic-editor')
+      .dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+  };
+  node().click();
+  await settle();
+  click(f, '#edit-fab');
+  assert.equal(f.doc.querySelector('#topic-editor').value, '地域のつながり');
+  assert.equal(f.doc.activeElement.id, 'topic-editor');
+  await close();
+  const tap = () => {
+    const down = new f.window.Event('pointerdown', { bubbles: true });
+    Object.assign(down, { pointerType: 'touch', button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+    node().dispatchEvent(down);
+    const up = new f.window.Event('pointerup', { bubbles: true });
+    Object.assign(up, { pointerId: 1 });
+    node().dispatchEvent(up);
+    node().click();
+  };
+  tap();
+  assert.equal(f.doc.querySelector('#topic-editor'), null);
+  tap();
+  assert.equal(f.doc.querySelector('#topic-editor').value, '地域のつながり');
 });
