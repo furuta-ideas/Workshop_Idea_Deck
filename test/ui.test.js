@@ -216,7 +216,7 @@ async function setup(t, role = '管理者', loginState, viewState = {}) {
           team.nodes.push({
             id: 'pasted-' + (before + i),
             text: n.text,
-            group: 0,
+            group: p.groups?.[i] ?? 0,
             parent: n.parentIndex === null ? p.anchorId : 'pasted-' + (before + n.parentIndex),
           }),
         );
@@ -2994,4 +2994,67 @@ test('DOM: iPadでは「編集」ボタンとダブルタップで、マップ�
   assert.equal(f.doc.querySelector('#topic-editor'), null);
   tap();
   assert.equal(f.doc.querySelector('#topic-editor').value, '地域のつながり');
+});
+
+test('DOM: 複数の枝を選んでコピーすると、階層と色を保って貼り付けられる', async (t) => {
+  const f = await setup(t);
+  f.team.nodes.push(
+    { id: 'kid', text: '子の項目', parent: 'node-1', group: 2 },
+    { id: 'b', text: '別の枝', parent: 'theme', group: 3 },
+    { id: 'c', text: '選ばない枝', parent: 'theme', group: 4 },
+  );
+  f.ws.revision++;
+  await f.state.poll();
+  click(f, '[data-tab="1"]');
+  const pick = (id, init) =>
+    f.doc
+      .querySelector(`[data-node="${id}"]`)
+      .dispatchEvent(new f.window.MouseEvent('click', { bubbles: true, ...init }));
+  pick('node-1');
+  await settle();
+  pick('b', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(
+    [...f.doc.querySelectorAll('#mindmap .node.marked')].map((n) => n.dataset.node).sort(),
+    ['b', 'kid', 'node-1'],
+  );
+  let copied;
+  const copy = new f.window.Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(copy, 'clipboardData', { value: { setData: (type, v) => (copied = v) } });
+  f.doc.querySelector('.map-root').dispatchEvent(copy);
+  assert.equal(copied, '地域のつながり\r\n\t子の項目\r\n別の枝');
+  f.doc.querySelector('.map-root').click();
+  await settle();
+  assert.equal(f.doc.querySelectorAll('#mindmap .node.marked').length, 0);
+  const paste = new f.window.Event('paste', { bubbles: true, cancelable: true });
+  // The system clipboard may change the line ends.
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => copied.replace(/\r/g, '') } });
+  f.doc.querySelector('.map-root').dispatchEvent(paste);
+  await settle();
+  const sent = f.calls.find((c) => c.body?.action === 'pasteOutline').body.payload;
+  assert.deepEqual(sent.groups, [f.team.nodes[0].group, 2, 3]);
+  assert.equal(sent.anchorId, 'theme');
+});
+
+test('DOM: マップの余白をマウスでドラッグすると、囲んだ枝をまとめて選ぶ', async (t) => {
+  const f = await setup(t);
+  f.team.nodes.push({ id: 'b', text: '別の枝', parent: 'theme', group: 3 });
+  f.ws.revision++;
+  await f.state.poll();
+  click(f, '[data-tab="1"]');
+  for (const [i, node] of [...f.doc.querySelectorAll('#mindmap [data-node]')].entries())
+    node.getBoundingClientRect = () => ({ left: 100, right: 200, top: 100 + i * 50, bottom: 130 + i * 50 });
+  const pointer = (target, type, x, y) => {
+    const e = new f.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+    Object.assign(e, { pointerType: 'mouse' });
+    target.dispatchEvent(e);
+  };
+  pointer(f.doc.querySelector('.map-stage'), 'pointerdown', 50, 50);
+  pointer(f.doc, 'pointermove', 300, 300);
+  pointer(f.doc, 'pointerup', 300, 300);
+  assert.equal(f.doc.querySelectorAll('#mindmap .node.marked').length, 2);
+  assert.equal(f.doc.querySelector('.map-select-box'), null);
+  pointer(f.doc.querySelector('.map-stage'), 'pointerdown', 50, 50);
+  pointer(f.doc, 'pointerup', 50, 50);
+  assert.equal(f.doc.querySelectorAll('#mindmap .node.marked').length, 0);
 });

@@ -191,6 +191,15 @@ test('マップ貼付け: 枝の後ろへ親子関係・色を一括追加し、
     [anchor.id, nodes[1].id, nodes[2].id, anchor.id],
   );
   assert.ok(nodes.slice(1, 5).every((n) => n.group === 4));
+  // Colours copied in the app are kept line by line; a list that does not fit is refused.
+  const colored = f.act(f.editor, 'pasteOutline', { ...payload, text: '赤\n\t緑', groups: [5, 1] });
+  assert.deepEqual(
+    colored.teams[f.team.id].nodes.filter((n) => ['赤', '緑'].includes(n.text)).map((n) => n.group),
+    [5, 1],
+  );
+  assert.throws(() => f.act(f.editor, 'pasteOutline', { ...payload, text: '一つ', groups: [1, 2] }));
+  assert.throws(() => f.act(f.editor, 'pasteOutline', { ...payload, text: '一つ', groups: [9] }));
+  f.act(f.editor, 'undoMap', { teamId: f.team.id });
   saved = f.act(f.editor, 'pasteOutline', payload, revision, requestId);
   assert.equal(saved.teams[f.team.id].nodes.length, 11);
   saved = f.act(f.editor, 'pasteOutline', { ...payload, placement: 'sibling', text: '同階層' });

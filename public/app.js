@@ -973,7 +973,7 @@ function mapView() {
     canEdit
       ? `<div class="map-add" role="group" aria-label="選んだトピックの操作"><button type="button" id="unpin-fab" class="fab-mini" title="選んだトピックへの自分の票を1票取り消す" aria-label="選んだトピックへの自分の票を1票取り消す" hidden>−1</button>${fab('pin-fab', 'PIN', '選んだトピックに投票する（押すたびに1票）', svg('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/>'))}${fab('color-fab', '色', '選んだトピックの背景色を変える', svg('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.9 2-2 0-1.3-1-1.7-1-2.8 0-.8.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.2-4-7.7-9-7.7Z"/><circle cx="7.6" cy="11.6" r="1.1" fill="currentColor"/><circle cx="10.6" cy="7.6" r="1.1" fill="currentColor"/><circle cx="15.4" cy="7.9" r="1.1" fill="currentColor"/>'))}${fab('edit-fab', '編集', '選んだトピックの文字を編集（F2・ダブルタップ）', svg('<path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/><path d="M14 7l3 3"/>'))}${fab('add-sibling-fab', '並列', '同じ階層に追加（Enter）', svg('<rect x="2" y="3" width="12" height="6" rx="2"/><rect x="2" y="15" width="12" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19.5 15v6M16.5 18h6"/>'))}${fab('add-child-fab', '子', '子トピックを追加（Insert）', svg('<rect x="2" y="3" width="9" height="6" rx="2"/><path d="M6.5 9v8h3.5"/><rect x="10" y="14" width="9" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19 3v6M16 6h6"/>'))}<div class="color-pop" id="color-pop" role="group" aria-label="背景色" hidden>${topicTones.map(([group, label]) => `<button type="button" class="tone-swatch tone-${group}" data-tone="${group}" title="${label}" aria-label="背景色：${label}">${group ? '' : '<span aria-hidden="true">なし</span>'}</button>`).join('')}</div></div>`
       : ''
-  }<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック／ダブルタップ／「編集」：文字を編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · 右クリック／長押し：メニュー · PIN：選んだトピックに投票 · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
+  }<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック／ダブルタップ／「編集」：文字を編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · Ctrl＋クリック／余白をドラッグで囲む：複数選択 · Ctrl＋C：子ごとコピー · 右クリック／長押し：メニュー · PIN：選んだトピックに投票 · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
 }
 function topicActionsDialog() {
   if (!editableTeam() || !selected) return;
@@ -2523,6 +2523,71 @@ function selectTopic(id) {
   }
   if ($('#color-pop')) $('#color-pop').hidden = true;
   refreshPin();
+  applyMarks();
+}
+// ② A box drawn with the mouse on the empty part of the map chooses the branches it touches
+// (instead of selecting the words on the screen, which loses the levels and colours).
+function bindMapBox() {
+  const scroll = $('.map-scroll');
+  if (!scroll) return;
+  scroll.addEventListener('pointerdown', (start) => {
+    if (start.button !== 0 || start.pointerType !== 'mouse' || inlineEdit || editing) return;
+    if (start.target.closest('button,input,textarea')) return;
+    // The scroll bars keep working.
+    const area = scroll.getBoundingClientRect();
+    if (
+      start.target === scroll &&
+      (start.clientX - area.left > (scroll.clientWidth || Infinity) ||
+        start.clientY - area.top > (scroll.clientHeight || Infinity))
+    )
+      return;
+    start.preventDefault();
+    document.activeElement?.blur?.();
+    document.getSelection()?.removeAllRanges();
+    const before = new Set(start.ctrlKey || start.metaKey ? marked : []),
+      controller = new AbortController();
+    let box;
+    const finish = () => {
+      controller.abort();
+      // A click on the empty map clears what was chosen.
+      if (!box && !before.size) marked.clear();
+      box?.remove();
+      applyMarks();
+      const count = markedRoots().length;
+      if (box && count) toast(`${count}件の枝を選びました。Ctrl＋Cで子ごとコピーできます`);
+    };
+    document.addEventListener(
+      'pointermove',
+      (event) => {
+        if (!box && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 6) return;
+        if (!box) {
+          box = document.createElement('div');
+          box.className = 'map-select-box';
+          document.body.appendChild(box);
+        }
+        const left = Math.min(start.clientX, event.clientX),
+          top = Math.min(start.clientY, event.clientY),
+          right = Math.max(start.clientX, event.clientX),
+          bottom = Math.max(start.clientY, event.clientY);
+        Object.assign(box.style, {
+          left: `${left}px`,
+          top: `${top}px`,
+          width: `${right - left}px`,
+          height: `${bottom - top}px`,
+        });
+        marked = new Set(before);
+        $$('#mindmap [data-node]').forEach((node) => {
+          const r = node.getBoundingClientRect();
+          if (r.left < right && r.right > left && r.top < bottom && r.bottom > top)
+            marked.add(node.dataset.node);
+        });
+        applyMarks();
+      },
+      { signal: controller.signal },
+    );
+    document.addEventListener('pointerup', finish, { signal: controller.signal });
+    document.addEventListener('pointercancel', finish, { signal: controller.signal });
+  });
 }
 function siblingTarget(id, direction) {
   const node = team()?.nodes.find((n) => n.id === id);
@@ -2543,28 +2608,86 @@ async function moveTopicVertical(id, direction) {
   });
   requestAnimationFrame(() => $(`[data-node="${id}"]`)?.focus({ preventScroll: true }));
 }
-function outlineText(anchorId = selected || 'theme') {
+// ② Several branches can be chosen at once (Ctrl＋click, or a box drawn with the mouse) and
+// are copied together, each with everything under it.
+let marked = new Set();
+function markedRoots() {
+  const nodes = team().nodes,
+    byId = new Map(nodes.map((n) => [n.id, n]));
+  return nodes.filter((n) => {
+    if (!marked.has(n.id)) return false;
+    const seen = new Set();
+    for (let p = byId.get(n.parent); p && !seen.has(p.id); p = byId.get(p.parent)) {
+      if (marked.has(p.id)) return false;
+      seen.add(p.id);
+    }
+    return true;
+  });
+}
+function applyMarks() {
+  if (!$('#mindmap')) return;
+  const inside = new Set(marked);
+  let changed = inside.size > 0;
+  while (changed) {
+    changed = false;
+    for (const n of team().nodes)
+      if (inside.has(n.parent) && !inside.has(n.id)) {
+        inside.add(n.id);
+        changed = true;
+      }
+  }
+  $$('#mindmap [data-node]').forEach((b) => b.classList.toggle('marked', inside.has(b.dataset.node)));
+}
+// The clipboard holds text only, so the colours of what was copied are remembered here (in
+// this browser) and put back when exactly that text is pasted.
+let copiedColors = null;
+const clipKey = (text) => String(text).replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+function rememberColors(text, groups) {
+  copiedColors = { text: clipKey(text), groups };
+  try {
+    localStorage.setItem('workshop-map-copy', JSON.stringify(copiedColors));
+  } catch {}
+}
+function colorsFor(text) {
+  let saved = copiedColors;
+  try {
+    saved = JSON.parse(localStorage.getItem('workshop-map-copy')) || saved;
+  } catch {}
+  return saved?.text === clipKey(text) ? saved.groups : undefined;
+}
+// The chosen branches (or the selected one) as indented text.
+function outlineText() {
   const t = team(),
-    lines = [];
+    lines = [],
+    groups = [];
   const visit = (id, depth) => {
     const node = t.nodes.find((n) => n.id === id);
     if (!node) return;
     lines.push('\t'.repeat(depth) + node.text.replace(/[\r\n\t]+/g, ' '));
+    groups.push(node.group || 0);
     for (const child of t.nodes.filter((n) => n.parent === id)) visit(child.id, depth + 1);
   };
-  if (anchorId === 'theme') {
+  const roots = markedRoots(),
+    anchorId = selected || 'theme';
+  if (roots.length) roots.forEach((n) => visit(n.id, 0));
+  else if (anchorId === 'theme') {
     lines.push((t.rootText || ws.theme).replace(/[\r\n\t]+/g, ' '));
+    groups.push(0);
     for (const n of t.nodes.filter((n) => n.parent === 'theme' || n.parent === null))
       visit(n.id, 1);
   } else visit(anchorId, 0);
-  return lines.join('\r\n');
+  const text = lines.join('\r\n');
+  rememberColors(text, groups);
+  return text;
 }
 async function pasteMapOutline(text, anchorId = selected || 'theme', placement = 'child') {
   if (!editableTeam()) throw Error('自分のチームの編集可能なマップで貼り付けてください');
   if (inlineEdit || editing) throw Error('文字の編集を確定してから貼り付けてください');
   const before = new Set(team().nodes.map((n) => n.id));
   collapsedTopics().delete(anchorId);
-  await action('pasteOutline', { text, anchorId, placement, teamId });
+  const groups = colorsFor(text);
+  if (anchorId !== 'theme' && !team().nodes.some((n) => n.id === anchorId)) anchorId = 'theme';
+  await action('pasteOutline', { text, anchorId, placement, teamId, ...(groups ? { groups } : {}) });
   const first = team().nodes.find((n) => !before.has(n.id));
   if (first) selectTopic(first.id);
   toast(`${team().nodes.length - before.size}件のトピックを階層ごと貼り付けました`);
@@ -2596,7 +2719,7 @@ async function copyOutline() {
   const text = outlineText();
   try {
     await navigator.clipboard.writeText(text);
-    toast('選択トピックと子孫をMindManager互換テキストでコピーしました');
+    toast('選んだトピックと子孫をMindManager互換テキストでコピーしました');
   } catch {
     openDialog(
       `<h2>トピックをコピー</h2><p>下の文字をCtrl＋Cでコピーできます。</p><textarea id="copy-outline-text" rows="12" readonly>${esc(text)}</textarea>`,
@@ -3080,7 +3203,7 @@ function bindMap() {
     const id = button.dataset.mapTarget;
     let touched = false;
     button.addEventListener('pointerdown', (e) => (touched = !!e.pointerType && e.pointerType !== 'mouse'));
-    button.onclick = guarded(async () => {
+    button.onclick = guarded(async (event) => {
       if (mapConnectId) {
         const source = mapConnectId;
         mapConnectId = null;
@@ -3089,6 +3212,15 @@ function bindMap() {
       }
       if (inlineEdit) return;
       if (editing && selected !== id) return toast('入力欄の内容を保存してください', true);
+      // Ctrl（⌘）＋クリック adds or removes a branch; a plain click starts again.
+      if ((event.ctrlKey || event.metaKey) && id !== 'theme') {
+        if (!marked.size && selected !== id && team().nodes.some((n) => n.id === selected))
+          marked.add(selected);
+        marked.has(id) ? marked.delete(id) : marked.add(id);
+        selectTopic(id);
+        return;
+      }
+      marked.clear();
       // Two taps on the same topic are a double-click. The first one may have redrawn the
       // map, so the tap before is remembered outside the button.
       const twice = touched && lastTap.id === id && Date.now() - lastTap.at < 450;
@@ -3186,6 +3318,7 @@ function bindMap() {
       });
   });
   bindMapPointerDrag();
+  bindMapBox();
   requestAnimationFrame(() => (mapFit ? fitMap() : updateMapStage()));
   mapObserver?.disconnect();
   if (window.ResizeObserver) {

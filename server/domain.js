@@ -264,7 +264,19 @@ export function mutate(store, user, wsId, body) {
       requireThat(anchor || p.anchorId === 'theme', '貼り付け先のトピックがありません');
       const rootParent =
         p.anchorId === 'theme' ? 'theme' : p.placement === 'child' ? anchor.id : anchor.parent;
-      const inserted = outline.map((n) => ({ id: id(), text: n.text, group: anchor?.group || 0 }));
+      // Colours copied in this app come with the text, one for each line.
+      if (p.groups !== undefined)
+        requireThat(
+          Array.isArray(p.groups) &&
+            p.groups.length === outline.length &&
+            p.groups.every((g) => Number.isInteger(g) && g >= 0 && g < 8),
+          '色が不正です',
+        );
+      const inserted = outline.map((n, i) => ({
+        id: id(),
+        text: n.text,
+        group: p.groups ? p.groups[i] : anchor?.group || 0,
+      }));
       outline.forEach((n, i) => {
         inserted[i].parent = n.parentIndex === null ? rootParent : inserted[n.parentIndex].id;
       });

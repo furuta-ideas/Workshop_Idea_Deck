@@ -5477,3 +5477,24 @@ button.deck-chip.active:disabled {
   max-height: 320px;
   overflow: auto;
 }
+
+/* ②: choosing several branches. The map is not selected as words. */
+.map-scroll {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.map-scroll input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.mindmap .node.marked {
+  outline: 3px dashed #e8710a;
+  outline-offset: 2px;
+}
+.map-select-box {
+  position: fixed;
+  z-index: 50;
+  border: 1px solid #1678cb;
+  background: #1678cb22;
+  pointer-events: none;
+}
