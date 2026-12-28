@@ -362,11 +362,15 @@ export function mutate(store, user, wsId, body) {
       }
     } else if (body.action === 'deleteNode') {
       const team = teamFor(ws, user, p.teamId);
+      const ids = p.ids === undefined ? [p.id] : p.ids;
       requireThat(
-        team.nodes.some((n) => n.id === p.id),
+        Array.isArray(ids) &&
+          ids.length > 0 &&
+          ids.length <= 500 &&
+          ids.every((x) => team.nodes.some((n) => n.id === x)),
         '項目がありません',
       );
-      const removed = new Set([p.id]);
+      const removed = new Set(ids);
       let changed = true;
       while (changed) {
         changed = false;

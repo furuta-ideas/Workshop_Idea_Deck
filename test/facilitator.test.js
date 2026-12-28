@@ -344,3 +344,22 @@ test('相談最適化: クイック相談や一般語ではWeb検索を走らせ
   assert.equal(sent.quoted_materials.length, 2);
   assert.match(sent.systemInstructions, /attached_images/);
 });
+
+test('AIアシスタント: マップ案は会話全体を強いモデル向けに送り、階層の行にして返す', async (t) => {
+  const f = setup(t, true);
+  f.ai.run = async (task, input) => {
+    f.calls.push({ task, input });
+    return {
+      bubble_text: '切り口で分けました。',
+      tree: [{ text: '課題', children: [{ text: '待ち時間', children: [{ text: '朝', children: [{ text: '深すぎ' }] }] }] }],
+    };
+  };
+  const r = await f.facilitator.advise(f.ws, f.user, { ...f.body, question: 'マップ案にして', intent: 'maptree' });
+  assert.equal(f.calls.at(-1).input.depth, 'deep');
+  assert.ok(f.calls.at(-1).input.responseSchema.properties.tree);
+  assert.deepEqual(r.tree, [
+    { text: '課題', depth: 0 },
+    { text: '待ち時間', depth: 1 },
+    { text: '朝', depth: 2 },
+  ]);
+});

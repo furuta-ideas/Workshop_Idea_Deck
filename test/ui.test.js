@@ -458,7 +458,7 @@ test('DOM: PINは選んだトピックに押すたびに1票。−1で自分の�
   // PIN, 色, 並列, 子 — in this order, at the bottom of the map.
   assert.deepEqual(
     [...f.doc.querySelectorAll('.map-add > button:not([hidden])')].map((b) => b.textContent),
-    ['PIN', '色', '編集', '並列', '子'],
+    ['PIN', '色', '編集', '複数', '並列', '子'],
   );
   // Nothing selected: PIN only says what to do.
   click(f, '#pin-fab');
@@ -3057,4 +3057,63 @@ test('DOM: マップの余白をマウスでドラッグすると、囲んだ枝
   pointer(f.doc.querySelector('.map-stage'), 'pointerdown', 50, 50);
   pointer(f.doc, 'pointerup', 50, 50);
   assert.equal(f.doc.querySelectorAll('#mindmap .node.marked').length, 0);
+});
+
+test('DOM: 「複数」で選んだ枝をまとめて削除できる（Deleteキーでも）', async (t) => {
+  const f = await setup(t);
+  f.team.nodes.push(
+    { id: 'kid', text: '子の項目', parent: 'node-1', group: 0 },
+    { id: 'b', text: '別の枝', parent: 'theme', group: 0 },
+    { id: 'c', text: '残す枝', parent: 'theme', group: 0 },
+  );
+  f.ws.revision++;
+  await f.state.poll();
+  click(f, '[data-tab="1"]');
+  click(f, '#multi-fab');
+  click(f, '[data-node="node-1"]');
+  await settle();
+  click(f, '[data-node="b"]');
+  await settle();
+  assert.match(f.doc.querySelector('#mark-bar').textContent, /3件を選択中/);
+  click(f, '#mark-delete');
+  await settle();
+  await settle();
+  const sent = f.calls.filter((c) => String(c.path).endsWith('/action')).at(-1);
+  assert.equal(sent.body.action, 'deleteNode');
+  assert.deepEqual(sent.body.payload.ids, ['node-1', 'b']);
+  assert.deepEqual(f.errors.map((e) => e.message), []);
+});
+
+test('DOM: マップ案はチェックした項目をまとめてマップに追加できる', async (t) => {
+  const f = await setup(t);
+  f.state.adviceResponse = {
+    should_speak: true,
+    source: 'ai',
+    character: 'kashi',
+    bubble_text: '2つの切り口で分けました。',
+    tree: [
+      { text: '課題', depth: 0 },
+      { text: '待ち時間', depth: 1 },
+      { text: '対象外', depth: 0 },
+      { text: '対象外の子', depth: 1 },
+    ],
+  };
+  click(f, '[data-tab="0"]');
+  click(f, '#next-advice');
+  click(f, '[data-quick="maptree"]');
+  await settle();
+  await settle();
+  assert.equal(f.calls.filter((c) => c.path.endsWith('/advice')).at(-1).body.intent, 'maptree');
+  const boxes = f.doc.querySelectorAll('.chat-tree input');
+  assert.equal(boxes.length, 4);
+  boxes[2].checked = false;
+  boxes[2].dispatchEvent(new f.window.Event('change', { bubbles: true }));
+  assert.equal(f.doc.querySelectorAll('.chat-tree input:checked').length, 2);
+  click(f, '[data-add-tree]');
+  await settle();
+  await settle();
+  const sent = f.calls.filter((c) => String(c.path).endsWith('/action')).at(-1);
+  assert.equal(sent.body.action, 'pasteOutline');
+  assert.equal(sent.body.payload.text, '課題\n\t待ち時間');
+  assert.deepEqual(sent.body.payload.groups, [1, 1]);
 });

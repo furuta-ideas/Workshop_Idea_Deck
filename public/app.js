@@ -971,9 +971,9 @@ function mapView() {
   return `<div class="map-layout"><div class="panel map-panel"><div class="panel-title"><h3>マインドマップ <span class="muted">${esc(t.name)} · ${t.nodes.length} 項目</span></h3><div class="board-actions"><span class="map-tools-off" hidden><button id="move-topic-up" class="toolbar-icon" title="上へ移動" aria-label="トピックを上へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↑</button><button id="move-topic-down" class="toolbar-icon" title="下へ移動" aria-label="トピックを下へ移動"${disabled(canEdit && !!selected && selected !== 'theme')}>↓</button><button id="new-topic" class="text-button"${disabled(canEdit)}>＋ トピック</button><button id="undo-map" class="text-button" title="マップ操作を取り消す（Ctrl＋Z・最大20操作）"${disabled(canEdit && !mapUndoBusy)}>↶ 元に戻す</button><button id="copy-outline" class="text-button" title="選択した枝をコピー（Ctrl＋C）">コピー</button><button id="paste-outline" class="text-button" title="階層を保って貼り付け（Ctrl＋V）"${disabled(canEdit)}>貼り付け</button><button id="map-record" class="toolbar-icon ${recording?.destination === 'map' ? 'is-recording' : ''}" aria-label="${recording?.destination === 'map' ? '音声入力を停止' : 'マイクで音声入力'}" title="音声入力"${disabled(canEdit)}>${micIcon()}</button><button id="topic-actions" class="toolbar-icon" aria-label="トピックの操作" title="選択中のトピックを操作"${disabled(canEdit && !!selected)}>⋯</button></span><button id="collapse-all" class="text-button">全て折り畳む</button><button id="expand-all" class="text-button">全て展開</button><button id="zoom-out" class="text-button" aria-label="縮小">−</button><span id="zoom-label">${Math.round(zoom * 100)}%</span><button id="fit-map" class="toolbar-icon" aria-label="画面サイズに合わせて全トピックを表示" title="画面サイズに合わせる"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z"/></svg></button><button id="zoom-in" class="text-button" aria-label="拡大">＋</button></div></div>
   <div class="map-scroll" data-map-zone="detach"><div class="map-stage" id="map-stage"><div class="mindmap" id="mindmap"><svg id="map-links" class="map-links" aria-hidden="true"></svg><div class="connected-map"><div class="topic-box central-topic">${rootEdit ? `<input id="topic-editor" class="map-root topic-editor" value="${esc(inlineEdit.text)}" maxlength="500" aria-label="中心トピックを編集">` : `<button class="map-root ${selected === 'theme' ? 'selected' : ''}" data-map-target="theme" title="ダブルクリックで中心トピックを編集">${esc(t.rootText || ws.theme)}</button>`}${nodes.some((n) => n.parent === 'theme' || n.parent === null) ? `<button class="topic-toggle" data-collapse="theme" aria-label="中心トピックを${closed.has('theme') ? '展開' : '折り畳む'}" aria-expanded="${!closed.has('theme')}">${closed.has('theme') ? descendantCount('theme', nodes) : '−'}</button>` : ''}</div>${closed.has('theme') ? '' : branch('theme')}</div></div></div></div>${
     canEdit
-      ? `<div class="map-add" role="group" aria-label="選んだトピックの操作"><button type="button" id="unpin-fab" class="fab-mini" title="選んだトピックへの自分の票を1票取り消す" aria-label="選んだトピックへの自分の票を1票取り消す" hidden>−1</button>${fab('pin-fab', 'PIN', '選んだトピックに投票する（押すたびに1票）', svg('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/>'))}${fab('color-fab', '色', '選んだトピックの背景色を変える', svg('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.9 2-2 0-1.3-1-1.7-1-2.8 0-.8.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.2-4-7.7-9-7.7Z"/><circle cx="7.6" cy="11.6" r="1.1" fill="currentColor"/><circle cx="10.6" cy="7.6" r="1.1" fill="currentColor"/><circle cx="15.4" cy="7.9" r="1.1" fill="currentColor"/>'))}${fab('edit-fab', '編集', '選んだトピックの文字を編集（F2・ダブルタップ）', svg('<path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/><path d="M14 7l3 3"/>'))}${fab('add-sibling-fab', '並列', '同じ階層に追加（Enter）', svg('<rect x="2" y="3" width="12" height="6" rx="2"/><rect x="2" y="15" width="12" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19.5 15v6M16.5 18h6"/>'))}${fab('add-child-fab', '子', '子トピックを追加（Insert）', svg('<rect x="2" y="3" width="9" height="6" rx="2"/><path d="M6.5 9v8h3.5"/><rect x="10" y="14" width="9" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19 3v6M16 6h6"/>'))}<div class="color-pop" id="color-pop" role="group" aria-label="背景色" hidden>${topicTones.map(([group, label]) => `<button type="button" class="tone-swatch tone-${group}" data-tone="${group}" title="${label}" aria-label="背景色：${label}">${group ? '' : '<span aria-hidden="true">なし</span>'}</button>`).join('')}</div></div>`
+      ? `<div class="map-add" role="group" aria-label="選んだトピックの操作"><button type="button" id="unpin-fab" class="fab-mini" title="選んだトピックへの自分の票を1票取り消す" aria-label="選んだトピックへの自分の票を1票取り消す" hidden>−1</button>${fab('pin-fab', 'PIN', '選んだトピックに投票する（押すたびに1票）', svg('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/>'))}${fab('color-fab', '色', '選んだトピックの背景色を変える', svg('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.9 2-2 0-1.3-1-1.7-1-2.8 0-.8.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.2-4-7.7-9-7.7Z"/><circle cx="7.6" cy="11.6" r="1.1" fill="currentColor"/><circle cx="10.6" cy="7.6" r="1.1" fill="currentColor"/><circle cx="15.4" cy="7.9" r="1.1" fill="currentColor"/>'))}${fab('edit-fab', '編集', '選んだトピックの文字を編集（F2・ダブルタップ）', svg('<path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/><path d="M14 7l3 3"/>'))}${fab('multi-fab', '複数', '複数の項目を選んで、まとめて削除・コピー', svg('<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M14 7l2 2 4-4M4 17l2 2 4-4"/>'))}${fab('add-sibling-fab', '並列', '同じ階層に追加（Enter）', svg('<rect x="2" y="3" width="12" height="6" rx="2"/><rect x="2" y="15" width="12" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19.5 15v6M16.5 18h6"/>'))}${fab('add-child-fab', '子', '子トピックを追加（Insert）', svg('<rect x="2" y="3" width="9" height="6" rx="2"/><path d="M6.5 9v8h3.5"/><rect x="10" y="14" width="9" height="6" rx="2" fill="currentColor" fill-opacity=".3"/><path d="M19 3v6M16 6h6"/>'))}<div class="color-pop" id="color-pop" role="group" aria-label="背景色" hidden>${topicTones.map(([group, label]) => `<button type="button" class="tone-swatch tone-${group}" data-tone="${group}" title="${label}" aria-label="背景色：${label}">${group ? '' : '<span aria-hidden="true">なし</span>'}</button>`).join('')}</div></div>`
       : ''
-  }<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック／ダブルタップ／「編集」：文字を編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · Ctrl＋クリック／余白をドラッグで囲む：複数選択 · Ctrl＋C：子ごとコピー · 右クリック／長押し：メニュー · PIN：選んだトピックに投票 · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
+  }<div class="map-help" role="status">${mapConnectId ? '接続先をクリックしてください' : 'ダブルクリック／ダブルタップ／「編集」：文字を編集 · Enter：同階層 · Insert：子 · Delete：枝ごと削除 · Ctrl＋Z：取り消し · ドラッグ：移動 · Ctrl＋クリック／余白をドラッグで囲む／「複数」：複数選択してまとめて削除 · Ctrl＋C：子ごとコピー · 右クリック／長押し：メニュー · PIN：選んだトピックに投票 · Ctrl＋V：選んだトピックの子に画像を貼り付け'}</div></div></div>`;
 }
 function topicActionsDialog() {
   if (!editableTeam() || !selected) return;
@@ -1169,6 +1169,9 @@ function adviceScreen() {
 // server what shape of answer to ask Genspark for.
 const quickPrompts = {
   ideation: [
+    ['summary', '①の要点まとめ', '①の会話の要点をまとめて。'],
+    ['maptree', '🌳 マップ案を作る', '①の会話を、マインドマップのツリー案にして。'],
+    ['analysis', '🔍 深く分析', 'これまでの議論を深く分析して、次に考えるべきことを教えて。'],
     [
       'group',
       'グループ分けして',
@@ -1197,6 +1200,7 @@ const quickPrompts = {
     ['www', 'Who/What/How整理', '議論の内容から Who・What・How を整理して。'],
     ['features', '３つの特長の案', 'この企画の３つの特長を、重ならない切り口で提案して。'],
     ['critique', '弱点と改善案', 'この企画の弱点やリスクと、その改善案を教えて。'],
+    ['analysis', '🔍 深く分析', 'これまでの議論を深く分析して、次に考えるべきことを教えて。'],
   ],
   voting: [
     ['compare', '案を比較して', '各チームの案の強み・弱みを比較して、投票の観点を3つ提案して。'],
@@ -1213,6 +1217,44 @@ const optionLabels = {
   keywords: 'キーワード',
   topic: 'トピック追加',
 };
+// Requests answered at length (the server's deepIntents).
+const deepIntents = ['summary', 'maptree', 'analysis'];
+const typedIntent = (q) =>
+  /(マップ|ツリー)[^。\n]{0,10}(して|作って|つくって|まとめて|化)/.test(q)
+    ? 'maptree'
+    : /分析して/.test(q)
+      ? 'analysis'
+      : undefined;
+// The proposed tree, chosen lines only, added to the map in one step: a colour per branch.
+async function addTree(chat, message) {
+  const picked = message.tree.filter((n) => !n.off);
+  if (!picked.length) return toast('追加する項目を選んでください', true);
+  let branch = -1;
+  const groups = picked.map((n) => {
+    if (!n.depth) branch++;
+    return (branch % 7) + 1;
+  });
+  await action('pasteOutline', {
+    teamId: chat.context.teamId,
+    anchorId: 'theme',
+    placement: 'child',
+    text: picked.map((n) => '\t'.repeat(n.depth) + n.text).join('\n'),
+    groups,
+  });
+  message.treeAdded = true;
+  toast(`${picked.length}件をマップに追加しました。②のマップでCtrl＋Zを押すと取り消せます`);
+}
+// Ticking a line ticks its parents; clearing it clears everything under it.
+function tickTree(tree, index, on) {
+  tree[index].off = !on;
+  for (let i = index + 1; i < tree.length && tree[i].depth > tree[index].depth; i++) tree[i].off = !on;
+  if (on)
+    for (let i = index - 1, depth = tree[index].depth; i >= 0 && depth > 0; i--)
+      if (tree[i].depth < depth) {
+        tree[i].off = false;
+        depth = tree[i].depth;
+      }
+}
 async function adoptOption(option) {
   if (option.field === 'topic')
     return action('createTopic', {
@@ -1245,7 +1287,15 @@ function chatActions(m, index) {
   const groups = m.groups?.length
     ? `<div class="chat-groups"><strong>グループ案</strong> ${m.groups.map((g) => esc(g.name) + '（' + g.nodeIds.length + '）').join(' / ')} ${m.proposal ? `<button type="button" class="chip" data-apply-groups="${index}"${disabled(canEdit)}>マップの色に適用</button>` : m.groupsApplied ? '<span class="pill">適用済み</span>' : ''}</div>`
     : '';
-  return (options ? `<ul class="chat-options">${options}</ul>` : '') + groups;
+  const topics = (m.options || []).filter((o) => o.field === 'topic' && !o.adopted);
+  const all =
+    topics.length > 1
+      ? `<button type="button" class="chip" data-adopt-all="${index}"${disabled(canEdit)}>トピック${topics.length}件をまとめて追加</button>`
+      : '';
+  const tree = m.tree?.length
+    ? `<div class="chat-tree"><strong>マップ案</strong><ul>${m.tree.map((n, i) => `<li class="depth-${n.depth}"><label><input type="checkbox" data-tree="${index}:${i}"${n.off ? '' : ' checked'}${disabled(canEdit && !m.treeAdded)}><span>${esc(n.text)}</span></label></li>`).join('')}</ul><button type="button" class="primary" data-add-tree="${index}"${disabled(canEdit && !m.treeAdded)}>${m.treeAdded ? '✓ マップに追加しました' : 'チェックした項目をマップにまとめて追加'}</button></div>`
+    : '';
+  return tree + (options ? `<ul class="chat-options">${options}</ul>` : '') + all + groups;
 }
 // ---- AI chat: a pane on the right that stays open while the team works ----------------
 // The pane lives outside #app, so the regular redraws of the workspace do not touch what is
@@ -1430,9 +1480,9 @@ function renderAdviceChat(chat, focus = true) {
         .join('')}</div>`
     : '';
   chatPane.innerHTML = `<section class="character-chat"><div class="chat-heading"><div class="character-picker">${characterAvatar(chat.character, busy ? 'thinking' : 'speaking', true)}<h2>AIチャット</h2></div><button id="chat-close" class="icon" aria-label="AIチャットを閉じる">×</button></div>
-    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy)}>🖍 グラレコを作成</button><button type="button" id="chat-tidy" class="graphic-button" title="①の記録の会話を、誤字脱字を直し、句読点・改行・箇条書きで読みやすく整理して、記録の末尾に追加します（元の会話は変わりません）"${disabled(canMake && !busy)}>📝 会話の整理</button><button type="button" id="chat-quote-talk" class="quote-talk-button" title="①のディスカッションの記録（会話や画像）から選んで引用します"${disabled(!busy)}>❝ ワイガヤから引用</button></div>
+    <div class="chat-tools"><button type="button" id="chat-graphic" class="graphic-button" title="①の記録と②のマインドマップから、会議のグラフィックレコーディング（1枚の絵）を作り、①の記録の末尾に追加します"${disabled(canMake && !busy && !chat.drawing)}>🖍 グラレコを作成</button><button type="button" id="chat-tidy" class="graphic-button" title="①の記録の会話を、誤字脱字を直し、句読点・改行・箇条書きで読みやすく整理して、記録の末尾に追加します（元の会話は変わりません）"${disabled(canMake && !busy)}>📝 会話の整理</button><button type="button" id="chat-quote-talk" class="quote-talk-button" title="①のディスカッションの記録（会話や画像）から選んで引用します"${disabled(!busy)}>❝ ワイガヤから引用</button></div>
     <p class="chat-context">${esc(chat.context.stage)} · ${esc(chat.context.team)}${aiAvailable('questions') ? '' : ' · Genspark 未接続'}</p>
-    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small>${userExtras(m, i)}<p>${esc(m.text)}</p>${m.tidy ? `<div class="tidy-body">${tidyHtml(m.tidy)}</div>` : ''}${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>画像の貼り付け（Ctrl＋V）や①ワイガヤの会話・画像の引用もできます。「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}</div>
+    <div id="chat-log" class="chat-log" role="log" aria-live="polite">${chat.messages.length ? chat.messages.map((m, i) => `<article class="chat-message chat-${m.role}">${m.role === 'assistant' ? characterAvatar(m.character || 'kashi', 'insight', true) : ''}<div><small>${m.role === 'user' ? 'あなた' : 'AIアシスタント'}</small>${userExtras(m, i)}${m.rich ? `<div class="tidy-body">${tidyHtml(m.text)}</div>` : `<p>${esc(m.text)}</p>`}${m.tidy ? `<div class="tidy-body">${tidyHtml(m.tidy)}</div>` : ''}${picture(m, i)}${chatActions(m, i)}</div></article>`).join('') : `<p class="chat-welcome">ご相談やご依頼をお書きください。いま開いている画面と、①のディスカッションの記録を踏まえてお答えします。<br>画像の貼り付け（Ctrl＋V）や①ワイガヤの会話・画像の引用もできます。「〜の画像を作成して」とご依頼いただくと、画像を生成して①の記録の末尾に追加します。</p>`}${busy ? `<p class="chat-thinking" role="status">${esc(chat.busyLabel || '考えています')}<span aria-hidden="true">…</span></p>` : ''}${chat.drawing ? `<p class="chat-thinking chat-drawing" role="status">${esc(drawingLabel(chat))}</p>` : ''}</div>
     <p id="chat-error" class="error" role="alert">${esc(chat.error || '')}</p>
     <div class="quick-prompts" role="group" aria-label="よく使う相談">${(quickPrompts[chat.context.phase] || []).map(([id, label]) => `<button type="button" class="chip" data-quick="${id}"${disabled(!busy)}>${esc(label)}</button>`).join('')}</div>
     <form id="advice-chat-form">${pendingExtras}<label class="sr-only" for="advice-question">相談したいこと</label><textarea id="advice-question" maxlength="2000" rows="3" placeholder="ご相談・ご依頼を入力（Ctrl＋Enterで送信／画像貼り付け Ctrl＋V 可）"${disabled(!busy)}>${esc(chat.draft)}</textarea><div class="row between chat-send-row"><div class="row chat-input-actions"><button type="button" id="chat-voice" class="${listening ? 'is-recording' : ''}" aria-pressed="${listening}"${disabled(!busy)}>${micIcon()} ${listening ? '入力を終える' : '声で入力'}</button><button type="button" id="chat-add-image" title="画像を添付します（貼り付け Ctrl＋V も可）"${disabled(!busy)}>＋ 画像</button><input type="file" id="chat-image-file" accept="image/*" hidden></div><button type="submit" id="chat-send" class="primary"${disabled(!busy)}>${busy ? '処理中…' : '送信 ↗'}</button></div></form></section>`;
@@ -1523,6 +1573,49 @@ function renderAdviceChat(chat, focus = true) {
         renderAdviceChat(chat, false);
       })),
   );
+  $$('[data-adopt-all]', chatPane).forEach(
+    (b) =>
+      (b.onclick = guarded(async () => {
+        const m = chat.messages[Number(b.dataset.adoptAll)];
+        const topics = (m?.options || []).filter((o) => o.field === 'topic' && !o.adopted);
+        if (!topics.length) return;
+        b.disabled = true;
+        await action('pasteOutline', {
+          teamId: chat.context.teamId,
+          anchorId:
+            selected && team().nodes.some((n) => n.id === selected) ? selected : 'theme',
+          placement: 'child',
+          text: topics.map((o) => o.value.replace(/\s+/g, ' ')).join('\n'),
+        });
+        for (const o of topics) o.adopted = true;
+        toast(`${topics.length}件をマップに追加しました`);
+        renderAdviceChat(chat, false);
+      })),
+  );
+  $$('[data-tree]', chatPane).forEach(
+    (b) =>
+      (b.onchange = () => {
+        const [index, line] = b.dataset.tree.split(':').map(Number);
+        tickTree(chat.messages[index].tree, line, b.checked);
+        const log = $('#chat-log'),
+          top = log.scrollTop;
+        renderAdviceChat(chat, false);
+        $('#chat-log').scrollTop = top;
+      }),
+  );
+  $$('[data-add-tree]', chatPane).forEach(
+    (b) =>
+      (b.onclick = guarded(async () => {
+        const m = chat.messages[Number(b.dataset.addTree)];
+        if (!m?.tree || m.treeAdded) return;
+        b.disabled = true;
+        try {
+          await addTree(chat, m);
+        } finally {
+          renderAdviceChat(chat, false);
+        }
+      })),
+  );
   $$('[data-apply-groups]', chatPane).forEach(
     (b) =>
       (b.onclick = guarded(async () => {
@@ -1549,8 +1642,9 @@ function renderAdviceChat(chat, focus = true) {
     // A request for a picture is made as a picture, not answered in words.
     if (question && !attachments.length && !quotes.length && pictureRequest(question))
       return chatPicture(chat, graphicRequest(question) ? 'graphic' : 'chat', question);
-    const intent = chat.intent || undefined;
+    const intent = chat.intent || typedIntent(question);
     chat.intent = null;
+    const deep = deepIntents.includes(intent);
     // Re-read the board so the answer uses the step and the screen shown right now.
     if (ws?.id === chat.context.wsId && teamId === chat.context.teamId) {
       chat.context = chatContext();
@@ -1563,10 +1657,13 @@ function renderAdviceChat(chat, focus = true) {
     chat.attachments = [];
     chat.quotes = [];
     chat.busy = true;
-    chat.busyLabel = '';
+    chat.busyLabel = deep ? '①の会話全体を読んで考えています' : '';
     chat.error = '';
     renderAdviceChat(chat, false);
     try {
+      // What is being typed in the record is part of the talk that is read.
+      if (deep && ws?.id === chat.context.wsId && teamId === chat.context.teamId)
+        await saveTypedText();
       let streamedText = '';
       const result = await apiStream(
         `/api/workshops/${chat.context.wsId}/advice`,
@@ -1594,7 +1691,7 @@ function renderAdviceChat(chat, focus = true) {
         },
         (delta) => {
           streamedText += delta;
-          const box = $('.chat-thinking', chatPane);
+          const box = $('.chat-thinking:not(.chat-drawing)', chatPane);
           if (box) {
             box.textContent = streamedText;
             const log = $('#chat-log');
@@ -1609,6 +1706,8 @@ function renderAdviceChat(chat, focus = true) {
         text: result.bubble_text,
         character: result.character || chat.character,
         options: result.options || [],
+        rich: deep,
+        tree: result.tree || [],
         proposal: result.proposal || null,
         groups: result.suggested_clusters || [],
       });
@@ -1636,23 +1735,46 @@ const pictureRequest = (q) =>
   );
 const graphicRequest = (q) => /グラレコ|グラフィックレコーディング/.test(q);
 // Make a グラレコ or a picture of what was asked for, and put it at the end of the ① record.
+// The team keeps working (and chatting) while it is drawn.
+let drawingBusy = false;
+const drawingLabel = (chat) =>
+  `${chat.drawing.name}を作成しています（${Math.round((Date.now() - chat.drawing.started) / 1000)}秒経過・通常1〜3分）。このまま会話やマップの作業を続けられます。`;
+// Redraw without taking the cursor away from whoever is typing.
+function refreshChat(chat) {
+  if (activeAdviceChat !== chat || !chatOpen) return;
+  const field = $('#advice-question'),
+    typing = field && document.activeElement === field,
+    at = typing ? [field.selectionStart, field.selectionEnd] : null;
+  renderAdviceChat(chat, false);
+  if (at) {
+    $('#advice-question').focus();
+    $('#advice-question').setSelectionRange(...at);
+  }
+}
 async function chatPicture(chat, kind, question) {
   if (chat.busy) return;
   stopChatVoice();
   const name = kind === 'graphic' ? 'グラレコ' : '画像';
-  chat.messages.push({ role: 'user', text: question });
+  if (drawingBusy) {
+    chat.error = 'いま別の画像を作成中です。できあがってから、もう一度お試しください。';
+    return refreshChat(chat);
+  }
+  const request = { role: 'user', text: question };
+  chat.messages.push(request);
   if (chat.draft.trim() === question || $('#advice-question')?.value.trim() === question) chat.draft = '';
-  chat.busy = true;
-  chat.busyLabel = `${name}を作成しています（1〜3分ほどかかります）`;
+  chat.drawing = { name, started: Date.now() };
   chat.error = '';
   renderAdviceChat(chat, false);
   const origin = chat.context;
   let claimed = false;
+  const timer = setInterval(() => {
+    const line = $('.chat-drawing', chatPane);
+    if (line && chat.drawing && activeAdviceChat === chat) line.textContent = drawingLabel(chat);
+  }, 1000);
   try {
     if (!aiAvailable('image'))
       throw Error('AI接続が未設定です。管理者が設定画面の「Gensparkに再接続」から接続してください。');
-    if (generationBusy) throw Error('ほかの作成が終わってから、もう一度お試しください。');
-    generationBusy = claimed = true;
+    drawingBusy = claimed = true;
     // What is being typed in the record or the outline is part of the material.
     if (ws?.id === origin.wsId && teamId === origin.teamId) await saveTypedText();
     const p = await api(`/api/workshops/${origin.wsId}/ai`, {
@@ -1697,15 +1819,17 @@ async function chatPicture(chat, kind, question) {
         : null,
     });
     chat.messages = chat.messages.slice(-30);
+    if (!chatOpen) toast(`${name}ができあがり、①の記録の末尾に追加しました`);
   } catch (err) {
     chat.error = err.message;
-    chat.messages.pop();
-    if (kind === 'chat') chat.draft = question;
+    chat.messages = chat.messages.filter((m) => m !== request);
+    if (kind === 'chat' && !chat.draft) chat.draft = question;
+    if (!chatOpen) toast(err.message, true);
   } finally {
-    if (claimed) generationBusy = false;
-    chat.busy = false;
-    chat.busyLabel = '';
-    if (activeAdviceChat === chat && chatOpen) renderAdviceChat(chat);
+    clearInterval(timer);
+    if (claimed) drawingBusy = false;
+    chat.drawing = null;
+    refreshChat(chat);
   }
 }
 // 「会話の整理」: rewrite what was said so it reads well, and put it at the end of the ① record.
@@ -2610,7 +2734,46 @@ async function moveTopicVertical(id, direction) {
 }
 // ② Several branches can be chosen at once (Ctrl＋click, or a box drawn with the mouse) and
 // are copied together, each with everything under it.
-let marked = new Set();
+let marked = new Set(),
+  markMode = false; // 「複数」: each tap adds or removes a branch (touch screens).
+function deleteMarkedTopics() {
+  return guarded(async () => {
+    if (!editableTeam() || inlineEdit || editing) return;
+    const ids = markedRoots().map((n) => n.id);
+    if (!ids.length) return;
+    const before = team().nodes.length;
+    selected = 'theme';
+    if (modal.open) modal.close();
+    await action('deleteNode', { teamId, ids });
+    marked.clear();
+    markMode = false;
+    render();
+    toast(`${before - team().nodes.length}件のトピックをまとめて削除しました。Ctrl＋Zで取り消せます`);
+  })();
+}
+// What is chosen, and what can be done with it, shown over the map.
+function markBar(count) {
+  $('#mark-bar')?.remove();
+  $('#multi-fab')?.setAttribute('aria-pressed', String(markMode));
+  if (!count && !markMode) return;
+  const bar = document.createElement('div');
+  bar.id = 'mark-bar';
+  bar.className = 'mark-bar';
+  bar.innerHTML = `<span role="status">${count ? `${count}件を選択中（子を含む）` : '選ぶ項目をタップしてください'}</span><button type="button" id="mark-delete" class="danger"${disabled(count && editableTeam())}>まとめて削除</button><button type="button" id="mark-clear">解除</button>`;
+  $('.map-panel')?.appendChild(bar);
+  $('#mark-delete').onclick = () => deleteMarkedTopics();
+  $('#mark-clear').onclick = () => {
+    marked.clear();
+    markMode = false;
+    applyMarks();
+  };
+}
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || !['Delete', 'Backspace'].includes(event.key)) return;
+  if (!marked.size || !mapClipboardTarget(event)) return;
+  event.preventDefault();
+  deleteMarkedTopics();
+});
 function markedRoots() {
   const nodes = team().nodes,
     byId = new Map(nodes.map((n) => [n.id, n]));
@@ -2626,6 +2789,8 @@ function markedRoots() {
 }
 function applyMarks() {
   if (!$('#mindmap')) return;
+  const known = new Set(team().nodes.map((n) => n.id));
+  for (const id of marked) if (!known.has(id)) marked.delete(id);
   const inside = new Set(marked);
   let changed = inside.size > 0;
   while (changed) {
@@ -2637,6 +2802,7 @@ function applyMarks() {
       }
   }
   $$('#mindmap [data-node]').forEach((b) => b.classList.toggle('marked', inside.has(b.dataset.node)));
+  markBar(inside.size);
 }
 // The clipboard holds text only, so the colours of what was copied are remembered here (in
 // this browser) and put back when exactly that text is pasted.
@@ -3119,6 +3285,17 @@ function bindMap() {
         })),
     );
   }
+  if ($('#multi-fab')) {
+    $('#multi-fab').onmousedown = (e) => e.preventDefault();
+    $('#multi-fab').onclick = guarded(async () => {
+      if (inlineEdit && !(await commitInline())) return;
+      markMode = !markMode;
+      if (!markMode) marked.clear();
+      else if (team().nodes.some((n) => n.id === selected)) marked.add(selected);
+      applyMarks();
+    });
+  }
+  applyMarks();
   // …and no F2 key or dependable double-click: 編集 opens the selected topic. It is opened
   // within the tap itself, which is what lets an iPad show its keyboard.
   if ($('#edit-fab')) {
@@ -3212,9 +3389,10 @@ function bindMap() {
       }
       if (inlineEdit) return;
       if (editing && selected !== id) return toast('入力欄の内容を保存してください', true);
-      // Ctrl（⌘）＋クリック adds or removes a branch; a plain click starts again.
-      if ((event.ctrlKey || event.metaKey) && id !== 'theme') {
-        if (!marked.size && selected !== id && team().nodes.some((n) => n.id === selected))
+      // Ctrl（⌘）＋クリック (or 「複数」) adds or removes a branch; a plain click starts again.
+      if (markMode && id === 'theme') return;
+      if ((markMode || event.ctrlKey || event.metaKey) && id !== 'theme') {
+        if (!markMode && !marked.size && selected !== id && team().nodes.some((n) => n.id === selected))
           marked.add(selected);
         marked.has(id) ? marked.delete(id) : marked.add(id);
         selectTopic(id);
@@ -3245,7 +3423,8 @@ function bindMap() {
       if (e.isComposing) return;
       if (['Enter', 'Insert', 'F2', 'Delete'].includes(e.key)) {
         e.preventDefault();
-        if (e.key === 'Delete' && id !== 'theme') deleteMapTopic(id);
+        if (e.key === 'Delete' && marked.size) deleteMarkedTopics();
+        else if (e.key === 'Delete' && id !== 'theme') deleteMapTopic(id);
         else
           beginInline(id, e.key === 'Enter' ? 'sibling' : e.key === 'Insert' ? 'child' : undefined);
       }

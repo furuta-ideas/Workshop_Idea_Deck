@@ -5498,3 +5498,60 @@ button.deck-chip.active:disabled {
   background: #1678cb22;
   pointer-events: none;
 }
+
+/* v0.45: choosing several topics, and the map tree proposed in the chat */
+.mark-bar {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  white-space: nowrap;
+  padding: 8px 14px;
+  background: #fff;
+  border: 2px solid #e8710a;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px #0002;
+}
+.map-add [aria-pressed='true'] {
+  outline: 3px solid #e8710a;
+}
+.chat-tree ul {
+  list-style: none;
+  margin: 6px 0 10px;
+  padding: 0;
+}
+.chat-tree li.depth-1 {
+  padding-left: 22px;
+}
+.chat-tree li.depth-2 {
+  padding-left: 44px;
+}
+.chat-tree li.depth-0 {
+  font-weight: 700;
+  margin-top: 6px;
+}
+.chat-tree label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 3px 0;
+}
+.chat-tree input {
+  width: auto;
+  margin: 4px 0 0;
+  flex: none;
+}
+@media (max-width: 480px) {
+  .map-add {
+    gap: 5px;
+  }
+  .map-add button {
+    width: 46px;
+    height: 46px;
+  }
+}

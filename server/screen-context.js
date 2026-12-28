@@ -8,7 +8,7 @@ const stages = {
 };
 // The record without its picture lines: its latest part.
 const tail = (v, max) => [...withoutPictures(v)].slice(-max).join('');
-export function screenContext(ws, team, body) {
+export function screenContext(ws, team, body, talkLimit = 4000) {
   const screen = body.screen || {};
   requireThat(
     screen && typeof screen === 'object' && !Array.isArray(screen),
@@ -95,7 +95,7 @@ export function screenContext(ws, team, body) {
               'evaluation',
             ]
               .map((key) => {
-                if (key === 'transcript') return [key, tail(discussion[key], 4000)];
+                if (key === 'transcript') return [key, tail(discussion[key], talkLimit)];
                 if (key === 'pressRelease')
                   return [key, [...String(discussion[key] || '')].slice(0, 1500).join('')];
                 return [key, discussion[key] ?? ''];
@@ -106,7 +106,7 @@ export function screenContext(ws, team, body) {
     // The voice log recorded in ① is context on every step (its latest part).
     discussion_log:
       body.phase !== 'visualization' && discussion.transcript
-        ? tail(discussion.transcript, 4000)
+        ? tail(discussion.transcript, talkLimit)
         : undefined,
     ideas:
       body.phase === 'voting'

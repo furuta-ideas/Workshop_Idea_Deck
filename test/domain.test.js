@@ -622,3 +622,14 @@ test('③デッキのリフレッシュ: 今のデッキを＃1として保存�
   assert.equal(w.teams[f.team.id].ideas.length, 2);
   assert.throws(() => f.act(f.viewer, 'clearIdea', { teamId: f.team.id }));
 });
+
+test('マップの枝はまとめて削除でき、1回の「元に戻す」で全部戻る', (t) => {
+  const f = setup(t),
+    teamId = f.team.id,
+    [a, b] = f.team.nodes.map((n) => n.id);
+  assert.throws(() => f.act(f.editor, 'deleteNode', { teamId, ids: [a, 'none'] }));
+  let w = f.act(f.editor, 'deleteNode', { teamId, ids: [a, b] });
+  assert.equal(w.teams[teamId].nodes.length, 5);
+  w = f.act(f.editor, 'undoMap', { teamId });
+  assert.equal(w.teams[teamId].nodes.length, 7);
+});

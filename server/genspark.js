@@ -50,6 +50,23 @@ export function pickFastModel(models) {
   }
   return '';
 }
+// For the long answers (summary, map tree, analysis): a capable model that is not one of
+// the slow "thinking" ones; '' if the catalog has none by these names.
+export function pickDeepModel(models) {
+  const ids = Object.keys(models || {}).filter(
+    (id) =>
+      !nonTextModel.test(id) &&
+      !slowReasoningModel.test(id) &&
+      !/(^|[-_./])(mini|nano|lite|flash)($|[-_./])/i.test(id),
+  );
+  for (const name of [/sonnet/i, /gemini.*pro/i, /gpt-5/i]) {
+    const matches = ids
+      .filter((id) => name.test(id))
+      .sort((a, b) => (modelCost(models, a) ?? Infinity) - (modelCost(models, b) ?? Infinity));
+    if (matches.length) return matches[0];
+  }
+  return '';
+}
 export function pickTextModel(models, fallback) {
   const all = Object.keys(models || {});
   const textIds = all.filter((id) => !nonTextModel.test(id));
@@ -399,6 +416,7 @@ export class Genspark {
       models: provider.models,
       fastModel: pickFastModel(provider.models),
       textModel: pickTextModel(provider.models, fallback),
+      deepModel: pickDeepModel(provider.models),
       defaultModel: fallback,
     };
   }
@@ -483,12 +501,14 @@ export class Genspark {
     return [final.data?.result_content?.last_message].flat().filter((x) => typeof x === 'string').join('');
   }
   async text(task, payload, key, setting, onDelta) {
-    const { base, models, fastModel, textModel, defaultModel } = await this.textCatalog(key);
-    const { mode, systemInstructions, responseSchema, ...userPayload } = payload || {};
+    const { base, models, fastModel, textModel, deepModel, defaultModel } =
+      await this.textCatalog(key);
+    const { mode, systemInstructions, responseSchema, depth, ...userPayload } = payload || {};
     // AIチャット・圧縮・概要抽出/分類は軽量モデルを優先し、模擬プレスと評価は設定または最安・軽量モデルを使う。
     const chatMode = mode === 'facilitation' || mode === 'compact';
     const lightTask = ['summarize', 'keywords', 'classify', 'questions', 'tidy'].includes(task);
     const model =
+      (depth === 'deep' && (setting.model || deepModel || textModel)) ||
       (chatMode && (setting.chatModel || fastModel)) ||
       setting.model ||
       (lightTask && fastModel) ||
